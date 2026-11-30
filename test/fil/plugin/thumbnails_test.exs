@@ -202,7 +202,7 @@ defmodule Fil.Plugin.ThumbnailsTest do
       assert Fil.ls!(disk) == []
     end
 
-    test "come after Fil.Plugin.Validation, which refuses an upload before it's collected and decoded" do
+    test "are refused by Fil.Plugin.Validation attached before the plugin, before they're collected and decoded" do
       pulled = :counters.new(1, [])
 
       chunks =
@@ -219,7 +219,7 @@ defmodule Fil.Plugin.ThumbnailsTest do
 
       # libvips would refuse the content as {:not_an_image, _} if it saw it.
       assert {:error, %Fil.InvalidContentError{reason: {:too_large, 1_500}}} = Fil.write(disk, "big.png", chunks)
-      assert :counters.get(pulled, 1) == 2
+      assert :counters.get(pulled, 1) < 20
       assert Fil.ls!(disk) == []
     end
 

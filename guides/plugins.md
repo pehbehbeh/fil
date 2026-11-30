@@ -122,13 +122,8 @@ disk
 ```
 
 `Fil.Plugin.Thumbnails` collects an image write into memory and decodes it before it calls `next`, so it goes after
-`Fil.Plugin.Validation`, whose `:max_size` and content types then refuse an upload before it's read whole:
-
-```elixir
-disk
-|> Fil.Plugin.Validation.attach(max_size: 10_000_000, content_types: ["image/*"])
-|> Fil.Plugin.Thumbnails.attach(variants: [small: [width: 200]])
-```
+`Fil.Plugin.Validation`, whose `:max_size` and content types then refuse an upload before it's read whole, and before
+plugins that change content. Its docs show the order.
 
 Plugins from the `:plugins` option are attached first, in the order they're listed. Attaching a name that's already
 attached replaces its callback in the same position. `Fil.detach/2` removes it.
