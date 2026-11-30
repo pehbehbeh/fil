@@ -200,7 +200,7 @@ defmodule Fil.Plugin.ValidationTest do
       images = validating(disk, content_types: ["image/*"])
       texts = validating(disk, content_types: ["text/*"])
 
-      for declared <- ["image/png, text/html", "image/png,text/html"] do
+      for declared <- ["image/png, text/html", "image/png,text/html", "image/png; foo=bar, text/html"] do
         assert reason(Fil.write(images, "a.png", "hi", content_type: declared)) == {:content_type, declared}
       end
 
@@ -390,7 +390,7 @@ defmodule Fil.Plugin.ValidationTest do
     test "presigned_uploads: :check_declared refuses a list of types" do
       disk = s3(content_types: ["image/*"], presigned_uploads: :check_declared)
 
-      for declared <- ["image/png, text/html", "image/png,text/html"] do
+      for declared <- ["image/png, text/html", "image/png,text/html", "image/png; foo=bar, text/html"] do
         assert reason(Fil.signed_upload(disk, "a.png", content_type: declared)) == {:content_type, declared}
       end
 

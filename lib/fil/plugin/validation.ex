@@ -253,10 +253,10 @@ defmodule Fil.Plugin.Validation do
 
   defp check_types(_declared, _extension_type, nil), do: :ok
 
-  # A list such as `image/png, text/html` would pass `image/*` by its first type, and browsers use the last.
   defp check_types(declared, extension_type, allowed) do
     cond do
-      declared && not (declared =~ ~r"^[\w.+-]+/[\w.+-]+$") -> {:error, {:content_type, declared}}
+      # A list such as `image/png, text/html` would pass `image/*` by its first type, and browsers use the last.
+      declared && not (declared =~ ~r"\A[\w.+-]+/[\w.+-]+\z") -> {:error, {:content_type, declared}}
       declared && not allowed?(declared, allowed) -> {:error, {:content_type, declared}}
       extension_type && not allowed?(extension_type, allowed) -> {:error, {:content_type, extension_type}}
       true -> :ok
@@ -409,13 +409,23 @@ defmodule Fil.Plugin.Validation do
 
   # `application/octet-stream` is what clients send when they don't know the type.
   defp declared_type(op) do
-    with type when is_binary(type) <- Op.get_option(op, :content_type) do
-      case Magic.normalize(type) do
-        unknown when unknown in ["", "application/octet-stream"] -> nil
-        type -> type
-      end
+    with type when is_binary(type) <- Op.get_option(op, :content_type), do: normalize_declared(type)
+  end
+
+  # Normalizing cuts at the first `;`, which would drop a type listed after a parameter (`image/png; a=b, text/html`).
+  # A list stays as it was given, so it fails the check for a single type.
+  defp normalize_declared(type) do
+    if String.contains?(type, ",") do
+      type
+    else
+      type
+      |> Magic.normalize()
+      |> known_type()
     end
   end
+
+  defp known_type(unknown) when unknown in ["", "application/octet-stream"], do: nil
+  defp known_type(type), do: type
 
   defp extension_type(path) do
     extension = extension(path)
