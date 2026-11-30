@@ -387,6 +387,16 @@ defmodule Fil.Adapter.LocalTest do
       assert {:ok, _} = Fil.write(disk, "big.bin", content, checksum: :sha256)
       assert {:ok, %Fil.Stat{checksum: {:crc32, ^checksum}}} = Fil.stat(disk, "big.bin", checksum: :crc32)
     end
+
+    test "treats a file that is neither regular nor a directory as missing", %{disk: disk, tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "primary")
+      File.mkdir_p!(root)
+      {_output, 0} = System.cmd("mkfifo", [Path.join(root, "pipe")], env: [])
+
+      assert {:error, %Fil.NotFoundError{reason: :enoent}} = Fil.stat(disk, "pipe")
+      refute Fil.exists?(disk, "pipe")
+      assert Fil.ls(disk, ".") == {:ok, []}
+    end
   end
 
   describe "errors" do

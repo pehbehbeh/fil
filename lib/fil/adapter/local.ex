@@ -63,6 +63,7 @@ defmodule Fil.Adapter.Local do
       size. `Fil.Plug` sends it as a strong validator anyway, as nginx does.
     * `:content_type` is `nil`, because the filesystem doesn't store one (`Fil.Plug` guesses it from the extension).
     * `checksum:` reads the whole file to compute the checksum.
+    * A FIFO, a socket or a device file returns a `Fil.NotFoundError`, so `Fil.exists?/2` is `false` for it.
 
   ### `Fil.ls/3`
 
@@ -70,7 +71,7 @@ defmodule Fil.Adapter.Local do
     * Lists a symlink as the file or directory it points to, and leaves out one that points nowhere. A recursive listing
       doesn't walk into a symlinked directory, so a link to a parent or to a directory outside the root lists only the
       link itself.
-    * Lists empty directories too.
+    * Lists empty directories too, and leaves out FIFOs, sockets and device files.
     * Skips the temporary `.fil-` files of writes. The disk reserves that prefix, so a file of your own whose name
       starts with `.fil-` is skipped as well.
     * A path that isn't a directory lists nothing, the same as a missing one.
@@ -132,6 +133,7 @@ defmodule Fil.Adapter.Local do
   | Situation | `Fil` error | `:reason` |
   | --- | --- | --- |
   | a missing file or directory, or a path through a file (`report.txt/x`) | `Fil.NotFoundError` | `:enoent` |
+  | a FIFO, a socket or a device file | `Fil.NotFoundError` | `:enoent` |
   | missing permissions, a read-only filesystem | `Fil.AccessDeniedError` | `:eacces`, `:eperm`, `:erofs` |
   | reading, copying or deleting a directory, or writing over one | `Fil.InvalidPathError` | `:eisdir` |
   | writing, copying or renaming to a path under a file | `Fil.InvalidPathError` | `:enotdir` |
@@ -385,10 +387,16 @@ defmodule Fil.Adapter.Local do
 
   defp stat_file(state, path, opts) do
     with {:ok, full} <- full_path(state, path),
-         {:ok, stat} <- missing(File.stat(full, time: :posix)) do
+         {:ok, stat} <- missing(File.stat(full, time: :posix)),
+         {:ok, stat} <- file_or_directory(stat) do
       put_checksum(to_stat(stat), full, Keyword.get(opts, :checksum))
     end
   end
+
+  # `Fil.Stat` knows only files and directories, and listings leave the rest out, so a FIFO, a socket or a device is
+  # missing to `stat` too.
+  defp file_or_directory(%File.Stat{type: type} = stat) when type in [:regular, :directory], do: {:ok, stat}
+  defp file_or_directory(_stat), do: {:error, :enoent}
 
   # A copy that mustn't replace a file is a write with the source's content: it goes to a temporary file, which is then
   # hard-linked into place.
