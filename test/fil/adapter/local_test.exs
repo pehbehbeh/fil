@@ -244,6 +244,23 @@ defmodule Fil.Adapter.LocalTest do
       assert {:ok, _} = Task.await(task)
       assert Fil.read(disk, "atomic.txt") == {:ok, "new content"}
     end
+
+    test "copies over a file replace it instead of writing into it", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "source.txt", "new content")
+      assert {:ok, _} = Fil.write(disk, "target.txt", "old content")
+
+      {:ok, reader} =
+        tmp_dir
+        |> Path.join("primary/target.txt")
+        |> :file.open([:read, :raw, :binary])
+
+      assert {:ok, _} = Fil.cp(disk, "source.txt", "target.txt")
+
+      # A reader that opened the file before the copy keeps the old one, which a copy into the file would truncate.
+      assert :file.pread(reader, 0, 100) == {:ok, "old content"}
+      assert Fil.read(disk, "target.txt") == {:ok, "new content"}
+      :ok = :file.close(reader)
+    end
   end
 
   describe "copies and moves with if_exists: :error" do
