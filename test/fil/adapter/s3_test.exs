@@ -1637,9 +1637,9 @@ defmodule Fil.Adapter.S3Test do
 
     test "deletes the keys of every page in listing order" do
       pages = [
-        list_page(["photos/c.jpg", "photos/d.jpg"], "token-2"),
-        list_page(["photos/a.jpg"], "token-3"),
-        list_page(["photos/b.jpg"], nil)
+        keys_page(["photos/c.jpg", "photos/d.jpg"], "token-2"),
+        keys_page(["photos/a.jpg"], "token-3"),
+        keys_page(["photos/b.jpg"], nil)
       ]
 
       listings = Enum.map(pages, &response(200, &1))
@@ -2325,7 +2325,8 @@ defmodule Fil.Adapter.S3Test do
     """
   end
 
-  defp list_page(keys, next) do
+  # A listing page of bare keys, with `next` as its continuation token. The fixtures above are fixed pages with stats.
+  defp keys_page(keys, next) do
     contents = Enum.map_join(keys, &"<Contents><Key>#{&1}</Key><Size>1</Size></Contents>")
     token = if next, do: "<NextContinuationToken>#{next}</NextContinuationToken>", else: ""
 

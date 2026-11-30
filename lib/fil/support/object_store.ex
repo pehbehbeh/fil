@@ -158,8 +158,8 @@ defmodule Fil.Support.ObjectStore do
   # A directory of a hierarchical namespace: listed as a directory, with a name that doesn't end in `/`.
   defp folder?(name, stat), do: stat.type == :directory and not String.ends_with?(name, "/")
 
-  # Collects the pages in reverse and joins them once at the end: appending each page would copy everything collected
-  # so far, which takes seconds for a million keys.
+  # Collects the pages in reverse and joins them once at the end. Appending each page would copy everything collected so
+  # far, and the listing would take time with the square of its size.
   defp list_all(fetch, prefix, delimiter, token \\ nil, objects \\ [], prefixes \\ []) do
     with {:ok, page_objects, page_prefixes, next} <- fetch.(prefix, delimiter, token, nil) do
       objects = [page_objects | objects]
