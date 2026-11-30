@@ -254,12 +254,26 @@ defmodule Fil.Adapter.LocalTest do
         |> Path.join("primary/target.txt")
         |> :file.open([:read, :raw, :binary])
 
-      assert {:ok, _} = Fil.cp(disk, "source.txt", "target.txt")
+      try do
+        assert {:ok, _} = Fil.cp(disk, "source.txt", "target.txt")
 
-      # A reader that opened the file before the copy keeps the old one, which a copy into the file would truncate.
-      assert :file.pread(reader, 0, 100) == {:ok, "old content"}
-      assert Fil.read(disk, "target.txt") == {:ok, "new content"}
-      :ok = :file.close(reader)
+        # A reader that opened the file before the copy keeps the old one, which a copy into the file would truncate.
+        assert :file.pread(reader, 0, 100) == {:ok, "old content"}
+        assert Fil.read(disk, "target.txt") == {:ok, "new content"}
+      after
+        :file.close(reader)
+      end
+    end
+
+    test "copies onto their own path leave the file alone", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+      full = Path.join(tmp_dir, "primary/a.txt")
+      %File.Stat{inode: inode} = File.stat!(full)
+
+      assert {:ok, _} = Fil.cp(disk, "a.txt", "a.txt")
+
+      assert %File.Stat{inode: ^inode} = File.stat!(full)
+      assert Fil.read(disk, "a.txt") == {:ok, "content"}
     end
   end
 

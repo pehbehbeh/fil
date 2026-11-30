@@ -80,8 +80,9 @@ defmodule Fil.Adapter.Local do
 
   ### `Fil.cp/4`
 
-    * Copies to a temporary `.fil-` file with `:file.copy/2`, then moves it into place like a write, so readers never
-      see a partial file. The copy gets the source's permissions.
+    * Uses `:file.copy/2`.
+    * Copies to a temporary `.fil-` file, then moves it into place like a write, so readers never see a partial file.
+      The copy gets the source's permissions.
     * A copy that fails removes the directories it created, like a write.
     * Copying a directory to another path returns a `Fil.InvalidPathError`.
 
@@ -415,14 +416,23 @@ defmodule Fil.Adapter.Local do
     with {:ok, from} <- full_path(state, src),
          {:ok, io} <- open_read(from) do
       try do
-        state
-        |> put_file(dest, &copy_into(&1, &2, io), opts)
-        |> at_dest(dest)
+        if onto_itself?(state, from, dest, opts) do
+          :ok
+        else
+          state
+          |> put_file(dest, &copy_into(&1, &2, io), opts)
+          |> at_dest(dest)
+        end
       after
         :file.close(io)
       end
     end
   end
+
+  # A copy onto its own path would put a new file there (and a symlink's target in place of the link). An exclusive one
+  # still goes through `put_file/4`, whose hard link fails with `:eexist`.
+  defp onto_itself?(state, from, dest, opts),
+    do: Keyword.get(opts, :if_exists, :overwrite) == :overwrite and full_path(state, dest) == {:ok, from}
 
   # The copy gets the source's permissions, like `File.cp/2` gives it.
   defp copy_into(tmp, tmp_io, io) do
