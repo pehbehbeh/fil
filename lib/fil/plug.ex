@@ -46,8 +46,8 @@ if Code.ensure_loaded?(Plug) do
                 doc: """
                 The path to serve under, e.g. `"/storage/uploads"`. Requests outside it pass through untouched, which is
                 how the plug sits in an endpoint. Without it, the plug serves every request it gets, as with `forward`.
-                It's the path without percent-encoding (`"/my files"`, while the `:base_url` of `Fil.Plugin.URL` says
-                `/my%20files`), and a request matches it in any encoding.
+                It may be percent-encoded or not (`"/my files"` and `"/my%20files"` are the same path), and a request
+                matches it in any encoding.
                 """
               ],
               public: [
@@ -266,7 +266,14 @@ if Code.ensure_loaded?(Plug) do
     def init(opts) do
       opts = NimbleOptions.validate!(opts, @schema)
 
-      Keyword.update(opts, :at, [], &String.split(&1, "/", trim: true))
+      Keyword.update(opts, :at, [], &mount_path/1)
+    end
+
+    # A segment that isn't valid percent-encoding (`"100%"`) is taken as it's written.
+    defp mount_path(at) do
+      at
+      |> String.split("/", trim: true)
+      |> Enum.map(&decode_segment(&1, &1))
     end
 
     @impl Plug
@@ -290,18 +297,21 @@ if Code.ensure_loaded?(Plug) do
       end
     end
 
-    # `path_info` keeps the percent-encoding of the request, and `at` is the path itself. A segment that isn't valid
+    # `path_info` keeps the percent-encoding of the request, and `at` is decoded. A segment that isn't valid
     # percent-encoding doesn't match, because the request may be for another plug.
     defp mounted?(path_info, at) do
-      path_info
-      |> Enum.take(length(at))
-      |> Enum.map(&decode_segment/1) == at
+      segments =
+        path_info
+        |> Enum.take(length(at))
+        |> Enum.map(&decode_segment(&1, nil))
+
+      segments == at
     end
 
-    defp decode_segment(segment) do
+    defp decode_segment(segment, invalid) do
       URI.decode(segment)
     rescue
-      ArgumentError -> nil
+      ArgumentError -> invalid
     end
 
     @doc """

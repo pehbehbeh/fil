@@ -1378,14 +1378,15 @@ defmodule Fil.PlugTest.OneDisk do
 
     assert {signed.status, signed.resp_body} == {200, "a"}
 
-    public =
-      :get
-      |> conn("/my%20files/a.txt")
-      |> Fil.Plug.call(Fil.Plug.init(at: "/my files", disk: disk, public: true))
+    for {at, path} <- [{"/my files", "/my%20files"}, {"/my%20files", "/my%20files"}, {"/100%", "/100%25"}] do
+      public =
+        :get
+        |> conn(path <> "/a.txt")
+        |> Fil.Plug.call(Fil.Plug.init(at: at, disk: disk, public: true))
 
-    assert {public.status, public.resp_body} == {200, "a"}
+      assert {public.status, public.resp_body} == {200, "a"}, "at: #{at}"
+    end
 
-    # Invalid percent-encoding may be meant for another plug.
     refute :get
            |> conn("/my%zz/a.txt")
            |> Fil.Plug.call(Fil.Plug.init(at: "/my files", disk: disk))
