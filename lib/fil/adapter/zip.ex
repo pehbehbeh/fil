@@ -140,9 +140,10 @@ defmodule Fil.Adapter.Zip do
   self-extracting archive, make the whole archive damaged. So does a central directory that doesn't fit the archive,
   or an entry that reaches into the central directory, as no zip tool writes one.
 
-  Damage to one entry fails only that entry: a local header that isn't one, deflate data that can't be inflated, and
-  content of another size than the archive declares. A deflated entry can expand a thousandfold, so the adapter stops
-  as soon as an entry inflates past its declared size, and never holds or yields more than that.
+  Damage to one entry fails only that entry: a local header that isn't one or whose fields move the content past the
+  next entry's header, deflate data that can't be inflated, and content of another size than the archive declares. A
+  deflated entry can expand a thousandfold, so the adapter stops as soon as an entry inflates past its declared size,
+  and never holds or yields more than that.
 
   An entry that declares its size truthfully can still be a thousand times larger than the archive, and `Fil.read/3`
   holds all of it in memory. For archives from untrusted sources, check `:size` from `Fil.stat/3`, which reads only
