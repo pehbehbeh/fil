@@ -3,10 +3,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @moduledoc """
     Browses disks in [Livebook](https://livebook.dev), uploads files to them, and adds a smart cell that builds a disk.
 
-        Mix.install([{:fil, "~> 0.3"}, {:kino, "~> 0.19"}])
+    <!-- x-release-please-start-version -->
+
+        Mix.install([{:fil, "~> 0.3.0"}, {:kino, "~> 0.19"}])
 
         disk = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
         Fil.Kino.browser(disk)
+
+    <!-- x-release-please-end -->
 
     Needs [Kino](https://hexdocs.pm/kino), an optional dependency of `Fil`.
 
