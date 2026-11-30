@@ -169,9 +169,9 @@ commits on `main`, configured in `release-please-config.json` and `.release-plea
 - **Bad release:** `mix hex.retire fil 0.3.0 security --message "..."` warns users on `mix deps.get`. A version can't be
   replaced, so the fix is the next patch version.
 
-The sections up to 0.3.0 in `CHANGELOG.md` predate release-please and keep their Keep a Changelog format. The file is in
-the Hex package and a Guides tab on HexDocs, so each published version includes its changelog. The testing conventions
-are in `test/CLAUDE.md`.
+The sections up to 0.3.0 in `CHANGELOG.md` predate release-please and keep their Keep a Changelog categories. The file
+is in the Hex package and a Guides tab on HexDocs, so each published version includes its changelog. The testing
+conventions are in `test/CLAUDE.md`.
 
 ## Etiquette
 

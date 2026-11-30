@@ -21,7 +21,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 * refuse a move off a read-only disk before anything is copied ([#90](https://github.com/pehbehbeh/fil/issues/90)) ([fcf8b50](https://github.com/pehbehbeh/fil/commit/fcf8b502c8926b4ce71abea7f52fdeafc151b5c5))
 
-## [0.3.0] - 2026-11-30
+## [0.3.0](https://github.com/pehbehbeh/fil/compare/v0.2.0...v0.3.0) (2026-11-30)
 
 ### Added
 
@@ -90,7 +90,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   returns the default), and `active_types: []` sends every file as stored.
   ([#47](https://github.com/pehbehbeh/fil/pull/47))
 
-## [0.2.0] - 2026-10-06
+## [0.2.0](https://github.com/pehbehbeh/fil/compare/v0.1.0...v0.2.0) (2026-10-06)
 
 ### Added
 
@@ -293,12 +293,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   them now, like a write.
   ([#16](https://github.com/pehbehbeh/fil/pull/16))
 
-## [0.1.0] - 2026-09-27
+## [0.1.0](https://github.com/pehbehbeh/fil/releases/tag/v0.1.0) (2026-09-27)
 
 ### Added
 
 - First release.
-
-[0.3.0]: https://github.com/pehbehbeh/fil/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/pehbehbeh/fil/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/pehbehbeh/fil/releases/tag/v0.1.0
