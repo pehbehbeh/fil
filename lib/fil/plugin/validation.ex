@@ -84,9 +84,10 @@ defmodule Fil.Plugin.Validation do
   SVG and XML, so they can't pass as plain text. Text that starts like HTML counts as HTML, which also catches
   Markdown that starts with `<p>` or a comment. A type that's declared too has to match the content:
 
-    * the call's `content_type:` (the request's `content-type` on an upload through `Fil.Plug`) has to be allowed, and
-      the content has to be of that type. A GIF declared as `image/png` fails with
-      `{:content_type_mismatch, "image/png", "image/gif"}`. `application/octet-stream` counts as no type
+    * the call's `content_type:` (the request's `content-type` on an upload through `Fil.Plug`) has to be one allowed
+      type, not a list such as `image/png, text/html`, and the content has to be of that type. A GIF declared as
+      `image/png` fails with `{:content_type_mismatch, "image/png", "image/gif"}`. `application/octet-stream` counts as
+      no type
     * the extension's type, when [MIME](https://hex.pm/packages/mime) knows it, has to be allowed. So `x.html` fails
       even if its content is a PNG
     * content without a signature, such as CSV, JSON or plain text, is checked by its declared type, or else by its
@@ -252,8 +253,10 @@ defmodule Fil.Plugin.Validation do
 
   defp check_types(_declared, _extension_type, nil), do: :ok
 
+  # A list such as `image/png, text/html` would pass `image/*` by its first type, and browsers use the last.
   defp check_types(declared, extension_type, allowed) do
     cond do
+      declared && not (declared =~ ~r"^[\w.+-]+/[\w.+-]+$") -> {:error, {:content_type, declared}}
       declared && not allowed?(declared, allowed) -> {:error, {:content_type, declared}}
       extension_type && not allowed?(extension_type, allowed) -> {:error, {:content_type, extension_type}}
       true -> :ok
