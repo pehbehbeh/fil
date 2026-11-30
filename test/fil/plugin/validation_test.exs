@@ -189,6 +189,11 @@ defmodule Fil.Plugin.ValidationTest do
       wildcard = validating(disk, content_types: ["image/*", "text/*"])
       assert reason(Fil.write(wildcard, "a.svg", svg)) == {:content_type, "image/svg+xml"}
       assert reason(Fil.write(wildcard, "a.txt", "<html>")) == {:content_type, "text/html"}
+      assert reason(Fil.write(wildcard, "a.js", "fetch('/x')")) == {:content_type, "text/javascript"}
+
+      for type <- ["text/x-javascript", "text/jscript", "text/javascript1.5", "text/xsl"] do
+        assert reason(Fil.write(wildcard, "a.txt", "x", content_type: type)) == {:content_type, type}
+      end
 
       named = validating(disk, content_types: ["image/svg+xml", "application/xml"])
       assert {:ok, _} = Fil.write(named, "a.svg", svg)

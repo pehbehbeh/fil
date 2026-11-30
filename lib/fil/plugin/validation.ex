@@ -100,8 +100,9 @@ defmodule Fil.Plugin.Validation do
   extension, such as a PNG renamed to `.jpg`, fails when its declared type comes from the extension, as it does in
   browsers.
 
-  HTML, SVG, XML and the `+xml` types are documents a browser renders and runs scripts in, also XML with an XHTML root
-  (detected as `text/html`) or a stylesheet. A wildcard such as `image/*` or `text/*` doesn't take them, so they have
+  HTML, SVG, XML, XSLT, the `+xml` types and `multipart/x-mixed-replace` are documents a browser renders and runs
+  scripts in, also XML with an XHTML root (detected as `text/html`) or a stylesheet. JavaScript runs from any page that
+  loads it with `<script src>`. A wildcard such as `image/*` or `text/*` doesn't take any of these types, so they have
   to be listed by name, and only for disks whose files are never served from your application's origin.
 
   A copy across disks writes without a `content_type:`, so content without a signature is checked by the destination's
@@ -387,8 +388,15 @@ defmodule Fil.Plugin.Validation do
     end)
   end
 
-  # Types a browser renders as a document and runs scripts in. A wildcard doesn't take them, they're listed by name.
-  defp scripted?(type), do: type in ["text/html", "image/svg+xml", "application/xml"] or String.ends_with?(type, "+xml")
+  # Types a browser runs scripts in, as a document or a `<script src>`: the default `:active_types` of `Fil.Plug`, which
+  # is optional, so the list is repeated here. The JavaScript ones are every name of the WHATWG MIME Sniffing list,
+  # which browsers run even with `nosniff`.
+  @scripted ~w(text/html image/svg+xml application/xml text/xsl multipart/x-mixed-replace
+               application/ecmascript application/javascript application/x-ecmascript application/x-javascript
+               text/ecmascript text/javascript text/javascript1.0 text/javascript1.1 text/javascript1.2
+               text/javascript1.3 text/javascript1.4 text/javascript1.5 text/jscript text/livescript
+               text/x-ecmascript text/x-javascript)
+  defp scripted?(type), do: type in @scripted or String.ends_with?(type, "+xml")
 
   # A size the call declared, or the size of content in memory.
   defp declared_size(%Op{name: :write, content: content} = op) do
