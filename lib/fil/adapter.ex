@@ -13,8 +13,8 @@ defmodule Fil.Adapter do
       adapters don't have to. Errors are `Fil`'s error structs (see [Errors](#module-errors)), and `Fil` fills in the
       operation and the path.
     * Paths arrive normalized and jailed. `Fil` has already resolved `.` and `..`, collapsed repeated `/` and rejected
-      escapes, and `"."` means the disk root. Adapters may check again (`Fil.Adapter.Local` does), but they don't need
-      to parse paths defensively.
+      escapes and control characters, and `"."` means the disk root. Adapters may check again (`Fil.Adapter.Local`
+      does), but they don't need to parse paths defensively.
 
   ## Contract
 
@@ -34,6 +34,10 @@ defmodule Fil.Adapter do
   | `c:rm_rf/3` results | `{:ok, removed_paths}`, directories included | `{:ok, count}` of removed files |
   | `c:rm_rf/3` on `"reports"` | the directory `reports` | `reports` and all of `reports/`, not `reports.txt` |
   | paths | relative to the working directory, or absolute | relative to the disk root, never above it |
+  | control characters in a path | allowed, except NUL | `{:error, %Fil.InvalidPathError{}}` |
+
+  The control characters are `0x00` to `0x1F` and `0x7F`. A newline in a path would break storage that signs
+  newline-separated fields, such as Azure's SAS, so `Fil` refuses them on every adapter.
 
   An exclusive write is `File.write/3` with `[:exclusive]`, and `c:write/4` with `if_exists: :error`. An exclusive copy
   or move is `c:cp/4` or `c:rename/4` with `if_exists: :error`. It fails with the destination's path and leaves both
@@ -88,7 +92,8 @@ defmodule Fil.Adapter do
       `Fil.Adapter.Local`, `"NoSuchKey"` from `Fil.Adapter.S3`). `nil` only when a plugin built the error
 
   `Fil` returns two of them itself: `Fil.InvalidPathError` with `reason: :ebadpath` for a path that escapes the disk
-  root, and `Fil.UnsupportedError` with `reason: :no_callback` for a URL on an adapter without that callback.
+  root or contains a control character, and `Fil.UnsupportedError` with `reason: :no_callback` for a URL on an adapter
+  without that callback.
 
   An adapter returns the struct with `:reason` set and leaves `:op`, `:path` and `:disk` `nil`: `Fil` fills in
   those that are still `nil`. An adapter that fails on the destination of a `c:cp/4` or `c:rename/4` sets `:path` to

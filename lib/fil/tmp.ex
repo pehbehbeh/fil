@@ -105,7 +105,7 @@ defmodule Fil.Tmp do
     case Fil.Support.Path.normalize(path) do
       {:ok, "."} -> root
       {:ok, normalized} -> Path.join(root, normalized)
-      {:error, :ebadpath} -> raise ArgumentError, "#{inspect(path)} is outside the temporary directory"
+      {:error, :ebadpath} -> raise ArgumentError, "#{inspect(path)} is not a valid path inside the temporary directory"
     end
   end
 

@@ -908,8 +908,8 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     end
 
     # A directory is a jail: the path is normalized on its own, so its `..` can't climb out of the directory. A path
-    # that tries also climbs out of the disk root on its own, so it's kept as it is, and using the ref gives a
-    # `Fil.InvalidPathError` with `reason: :ebadpath`, as for any other path that leaves the root.
+    # that tries also climbs out of the disk root on its own, and one with a control character is refused anywhere, so
+    # either is kept as it is, and using the ref gives a `Fil.InvalidPathError` with `reason: :ebadpath`.
     defp directory_ref(disk, dir, path) do
       case Fil.Support.Path.normalize(path) do
         {:ok, normalized} -> Fil.ref(disk, Path.join(dir, normalized))

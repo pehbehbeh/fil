@@ -1638,6 +1638,17 @@ defmodule Fil.AdapterCase do
         refute Fil.exists?(disk, "../escape.txt")
       end
 
+      test "rejects paths with control characters", %{disk: disk} do
+        for path <- ["a\nb.txt", "a\rb.txt", "a\tb.txt", "a\0b.txt", "a\x7Fb.txt"] do
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.write(disk, path, "nope")
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.read(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_url(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_upload(disk, path)
+        end
+
+        assert {:ok, []} = Fil.ls(disk, ".")
+      end
+
       test "normalizes paths before the adapter sees them", %{disk: disk} do
         assert {:ok, ref} = Fil.write(disk, "./a//b/../c.txt", "content")
         assert ref.path == "a/c.txt"

@@ -243,8 +243,11 @@ defmodule Fil.Plugin.Thumbnails do
 
     normalized =
       case Fil.Support.Path.normalize(path) do
-        {:ok, normalized} -> normalized
-        {:error, :ebadpath} -> raise ArgumentError, "the path #{inspect(path)} escapes the disk root"
+        {:ok, normalized} ->
+          normalized
+
+        {:error, :ebadpath} ->
+          raise ArgumentError, "the path #{inspect(path)} escapes the disk root or contains a control character"
       end
 
     case variant_path(normalized, name, opts[:variants][name][:format], opts) do

@@ -64,7 +64,7 @@ if Code.ensure_loaded?(Ecto.ParameterizedType) do
 
     The field takes a `Fil.Ref` or `nil`, through `Ecto.Changeset.cast/4` and `Ecto.Changeset.put_change/3` alike.
     Casting normalizes the path and drops `:stat`. A ref on another disk gives the changeset error "is on another
-    disk", and a path that leaves the disk root "is not a valid path".
+    disk", and a path that leaves the disk root or contains a control character "is not a valid path".
 
     Strings give "is invalid", because a string could come from a form, and a form could point the record at any file
     on the disk. So leave the field out of `cast/4` for user params, and put the refs you stored with `put_change/3`.
