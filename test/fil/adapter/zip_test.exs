@@ -508,7 +508,9 @@ defmodule Fil.Adapter.ZipTest do
       bytes =
         ZipHelper.build([
           %{name: "bzip2.txt", content: "abc", method: 12, data: "BZh"},
-          %{name: "secret.txt", content: "abc", flags: 0x0801},
+          %{name: "ok.txt", content: "fine"},
+          # ZipCrypto stores a 12-byte header before the content, so a stored entry's sizes differ.
+          %{name: "secret.txt", content: "abc", flags: 0x0801, data: String.duplicate("x", 12) <> "abc"},
           %{name: "damaged.txt", content: "abc", crc: 1},
           %{name: "damaged-deflated.txt", content: @guide, method: 8, crc: 1}
         ])
@@ -523,6 +525,7 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.UnsupportedError{reason: :encrypted}} = Fil.read(disk, "secret.txt")
       assert {:error, %Fil.UnsupportedError{reason: :encrypted}} = Fil.stream(disk, "secret.txt")
       assert {:ok, %Fil.Stat{size: 3}} = Fil.stat(disk, "bzip2.txt")
+      assert Fil.read(disk, "ok.txt") == {:ok, "fine"}
     end
 
     test "with a wrong CRC-32 fail whole, also as a stream", %{disk: disk} do
