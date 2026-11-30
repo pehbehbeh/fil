@@ -171,7 +171,9 @@ defmodule Fil.Plugin.Thumbnails do
 
   Attach the plugin first, before plugins that rewrite paths or change content (compression, encryption), so it sees
   the image as the caller wrote it. Its variant writes still go through those plugins. `Fil.Plugin.ContentType`
-  before it does no harm.
+  before it does no harm. `Fil.Plugin.Validation` belongs before it, so it refuses a file that's too large or of the
+  wrong type while the content is collected. Attached after it, Validation's `:max_size` and `:content_types` run only
+  once the whole file is in memory and libvips has decoded it.
 
   Two writes to the same path at the same time can leave the variants of one next to the image of the other.
 

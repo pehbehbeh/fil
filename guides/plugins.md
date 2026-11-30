@@ -121,6 +121,9 @@ disk
 |> MyApp.Compression.attach()
 ```
 
+They go before `Fil.Plugin.Thumbnails` too. It collects an image into memory and decodes it with libvips before the
+plugins after it run, so a size or type check after it comes only once that work is done.
+
 Plugins from the `:plugins` option are attached first, in the order they're listed. Attaching a name that's already
 attached replaces its callback in the same position. `Fil.detach/2` removes it.
 
