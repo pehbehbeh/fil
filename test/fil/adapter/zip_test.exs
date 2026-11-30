@@ -466,6 +466,23 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, "a/b.txt")
     end
 
+    test "with control characters are left out", %{archives: archives} do
+      bytes =
+        ZipHelper.build([
+          %{name: "a\nb.txt", content: "newline"},
+          %{name: "dir\n/c.txt", content: "below"},
+          %{name: "ok.txt", content: "fine"}
+        ])
+
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == ["ok.txt"]
+      assert {:ok, []} = Fil.ls(disk, ".", recursive: true, type: :directory)
+      assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.stat(disk, "a\nb.txt")
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "dir")
+    end
+
     test "longer than 1,024 bytes are left out", %{archives: archives} do
       long = String.duplicate("a/", 512) <> "f.txt"
       limit = String.duplicate("b", 1024)

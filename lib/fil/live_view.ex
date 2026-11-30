@@ -90,8 +90,9 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     unless you put it there, because it can be anything: `../../config.exs`, a name another user already has, or
     `index.html`.
 
-    A path that leaves the target gives a `Fil.InvalidPathError` with `reason: :ebadpath` when the file is stored:
-    with a directory as the target, `"../other.png"` is refused, and with a disk, a path that leaves the disk root.
+    A path that leaves the target or contains a control character gives a `Fil.InvalidPathError` with
+    `reason: :ebadpath` when the file is stored: with a directory as the target, `"../other.png"` is refused, and with a
+    disk, a path that leaves the disk root.
 
     LiveView's `accept:` lets a file through when its type or its extension matches, and the type comes from the
     browser. With `accept: ~w(.png)`, a file named `evil.html` sent as `image/png` is accepted, and `filename/1` would
@@ -908,8 +909,8 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     end
 
     # A directory is a jail: the path is normalized on its own, so its `..` can't climb out of the directory. A path
-    # that tries also climbs out of the disk root on its own, so it's kept as it is, and using the ref gives a
-    # `Fil.InvalidPathError` with `reason: :ebadpath`, as for any other path that leaves the root.
+    # that tries also climbs out of the disk root on its own, and one with a control character is refused anywhere, so
+    # either is kept as it is, and using the ref gives a `Fil.InvalidPathError` with `reason: :ebadpath`.
     defp directory_ref(disk, dir, path) do
       case Fil.Support.Path.normalize(path) do
         {:ok, normalized} -> Fil.ref(disk, Path.join(dir, normalized))

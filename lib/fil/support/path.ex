@@ -10,12 +10,14 @@ defmodule Fil.Support.Path do
   #   * `"."` segments disappear, and `".."` segments are resolved against the preceding segment
   #   * a leading `"/"` is dropped: paths are always relative to the disk root
   #   * the disk root itself normalizes to `"."`
-  #   * anything that would escape the root, or that contains a null byte, is rejected with `{:error, :ebadpath}`
+  #   * anything that would escape the root, or that contains a control character (C0 or DEL), is rejected with
+  #     `{:error, :ebadpath}`
 
   @root "."
+  @control_chars for char <- Enum.concat(0..31, [127]), do: <<char>>
 
   @doc ~S"""
-  Normalizes `path`, rejecting escapes.
+  Normalizes `path`, rejecting escapes and control characters.
 
   Repeated separators and `.` segments disappear, and `..` is resolved against the segment before it:
 
@@ -47,7 +49,7 @@ defmodule Fil.Support.Path do
       iex> Fil.Support.Path.normalize("ünï cödé/a b.txt")
       {:ok, "ünï cödé/a b.txt"}
 
-  Anything that climbs above the root, or contains a null byte, is rejected:
+  Anything that climbs above the root, or contains a control character, is rejected:
 
       iex> Fil.Support.Path.normalize("..")
       {:error, :ebadpath}
@@ -57,11 +59,15 @@ defmodule Fil.Support.Path do
       {:error, :ebadpath}
       iex> Fil.Support.Path.normalize("a.txt\0.png")
       {:error, :ebadpath}
+      iex> Fil.Support.Path.normalize("a\nb.txt")
+      {:error, :ebadpath}
+      iex> Fil.Support.Path.normalize("a\x7Fb.txt")
+      {:error, :ebadpath}
 
   """
   @spec normalize(Path.t()) :: {:ok, String.t()} | {:error, :ebadpath}
   def normalize(path) when is_binary(path) do
-    if String.contains?(path, <<0>>) do
+    if String.contains?(path, @control_chars) do
       {:error, :ebadpath}
     else
       path

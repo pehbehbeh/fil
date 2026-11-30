@@ -28,8 +28,8 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
 
   @doc """
   The entries of the archive that are part of the disk, in the archive's order and the first of each name. An entry
-  belongs to the disk when its name is already the normalized path, so nothing outside the root, and no name that two
-  spellings could reach.
+  belongs to the disk when its name is already the normalized path, so nothing outside the root, no control character,
+  and no name that two spellings could reach.
   """
   @spec read(Fil.Ref.t()) :: {:ok, [Entry.t()]} | {:error, Fil.error()}
   def read(archive) do

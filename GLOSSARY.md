@@ -34,7 +34,7 @@ by `Fil.AdapterCase` on every adapter except `Fil.Adapter.Null` and the read-onl
 
 **Path**:
 The name of a file or directory relative to the disk root, which `Fil` normalizes and refuses when it would leave the
-root.
+root or contains a control character.
 _Avoid_: prefix, key
 
 **Directory**:
