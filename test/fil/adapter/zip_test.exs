@@ -509,7 +509,6 @@ defmodule Fil.Adapter.ZipTest do
         ZipHelper.build([
           %{name: "bzip2.txt", content: "abc", method: 12, data: "BZh"},
           %{name: "ok.txt", content: "fine"},
-          # ZipCrypto stores a 12-byte header before the content, so a stored entry's sizes differ.
           %{name: "secret.txt", content: "abc", flags: 0x0801, data: String.duplicate("x", 12) <> "abc"},
           %{name: "damaged.txt", content: "abc", crc: 1},
           %{name: "damaged-deflated.txt", content: @guide, method: 8, crc: 1}
