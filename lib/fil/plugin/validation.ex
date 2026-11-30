@@ -84,9 +84,10 @@ defmodule Fil.Plugin.Validation do
   SVG and XML, so they can't pass as plain text. Text that starts like HTML counts as HTML, which also catches
   Markdown that starts with `<p>` or a comment. A type that's declared too has to match the content:
 
-    * the call's `content_type:` (the request's `content-type` on an upload through `Fil.Plug`) has to be allowed, and
-      the content has to be of that type. A GIF declared as `image/png` fails with
-      `{:content_type_mismatch, "image/png", "image/gif"}`. `application/octet-stream` counts as no type
+    * the call's `content_type:` (the request's `content-type` on an upload through `Fil.Plug`) has to be one allowed
+      type, not a list such as `image/png, text/html`, and the content has to be of that type. A GIF declared as
+      `image/png` fails with `{:content_type_mismatch, "image/png", "image/gif"}`. `application/octet-stream` counts as
+      no type
     * the extension's type, when [MIME](https://hex.pm/packages/mime) knows it, has to be allowed. So `x.html` fails
       even if its content is a PNG
     * content without a signature, such as CSV, JSON or plain text, is checked by its declared type, or else by its
@@ -255,6 +256,8 @@ defmodule Fil.Plugin.Validation do
 
   defp check_types(declared, extension_type, allowed) do
     cond do
+      # A list such as `image/png, text/html` would pass `image/*` by its first type, and browsers use the last.
+      declared && not (declared =~ ~r"\A[\w.+-]+/[\w.+-]+\z") -> {:error, {:content_type, declared}}
       declared && not allowed?(declared, allowed) -> {:error, {:content_type, declared}}
       extension_type && not allowed?(extension_type, allowed) -> {:error, {:content_type, extension_type}}
       true -> :ok
@@ -414,13 +417,23 @@ defmodule Fil.Plugin.Validation do
 
   # `application/octet-stream` is what clients send when they don't know the type.
   defp declared_type(op) do
-    with type when is_binary(type) <- Op.get_option(op, :content_type) do
-      case Magic.normalize(type) do
-        unknown when unknown in ["", "application/octet-stream"] -> nil
-        type -> type
-      end
+    with type when is_binary(type) <- Op.get_option(op, :content_type), do: normalize_declared(type)
+  end
+
+  # Normalizing cuts at the first `;`, which would drop a type listed after a parameter (`image/png; a=b, text/html`).
+  # A list stays as it was given, so it fails the check for a single type.
+  defp normalize_declared(type) do
+    if String.contains?(type, ",") do
+      type
+    else
+      type
+      |> Magic.normalize()
+      |> known_type()
     end
   end
+
+  defp known_type(unknown) when unknown in ["", "application/octet-stream"], do: nil
+  defp known_type(type), do: type
 
   defp extension_type(path) do
     extension = extension(path)

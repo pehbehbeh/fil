@@ -201,6 +201,21 @@ defmodule Fil.Plugin.ValidationTest do
       assert reason(Fil.write(named, "b.xml", xhtml)) == {:content_type, "text/html"}
     end
 
+    test "a declared type is a single type, not a list", %{disk: disk} do
+      images = validating(disk, content_types: ["image/*"])
+      texts = validating(disk, content_types: ["text/*"])
+
+      for declared <- ["image/png, text/html", "image/png,text/html", "image/png; foo=bar, text/html"] do
+        assert reason(Fil.write(images, "a.png", "hi", content_type: declared)) == {:content_type, declared}
+      end
+
+      assert reason(Fil.write(texts, "a.txt", "hi", content_type: "text/plain, text/html")) ==
+               {:content_type, "text/plain, text/html"}
+
+      refute_received {:reached, _name, _size}
+      assert {:ok, _} = Fil.write(images, "a.png", @png, content_type: "image/png; foo=bar")
+    end
+
     test "common types that browsers and MIME name differently are the same", %{disk: disk} do
       m4a = <<0, 0, 0, 0x1C, "ftypM4A ">> <> :binary.copy(<<0>>, 50)
       utf16_csv = <<0xFF, 0xFE, "i", 0, "d", 0, "\n", 0>>
@@ -375,6 +390,16 @@ defmodule Fil.Plugin.ValidationTest do
 
       assert {:error, %Fil.UnsupportedError{reason: {:unchecked, :max_size}}} =
                Fil.signed_upload(limited, "a.png")
+    end
+
+    test "presigned_uploads: :check_declared refuses a list of types" do
+      disk = s3(content_types: ["image/*"], presigned_uploads: :check_declared)
+
+      for declared <- ["image/png, text/html", "image/png,text/html", "image/png; foo=bar, text/html"] do
+        assert reason(Fil.signed_upload(disk, "a.png", content_type: declared)) == {:content_type, declared}
+      end
+
+      assert {:ok, _upload} = Fil.signed_upload(disk, "a.png", content_type: "image/png; foo=bar")
     end
 
     test "storage that doesn't bind the signed size and type is refused for the rules that need them" do
