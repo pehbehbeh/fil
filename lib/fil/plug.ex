@@ -46,6 +46,8 @@ if Code.ensure_loaded?(Plug) do
                 doc: """
                 The path to serve under, e.g. `"/storage/uploads"`. Requests outside it pass through untouched, which is
                 how the plug sits in an endpoint. Without it, the plug serves every request it gets, as with `forward`.
+                It's the path without percent-encoding (`"/my files"`, while the `:base_url` of `Fil.Plugin.URL` says
+                `/my%20files`), and a request matches it in any encoding.
                 """
               ],
               public: [
@@ -273,7 +275,7 @@ if Code.ensure_loaded?(Plug) do
 
       # Only disks that sign with `Fil.Plugin.URL` have a secret. Requests for any other disk (an S3 disk in production,
       # for example) pass through unless the plug is public, so the plug can stay in the endpoint in every environment.
-      with true <- Enum.take(conn.path_info, length(at)) == at,
+      with true <- mounted?(conn.path_info, at),
            disk = Fil.Disk.resolve(opts[:disk]),
            secret = Fil.Plugin.URL.secret(disk),
            true <- opts[:public] or secret != nil do
@@ -286,6 +288,20 @@ if Code.ensure_loaded?(Plug) do
       else
         _outside_or_not_served -> conn
       end
+    end
+
+    # `path_info` keeps the percent-encoding of the request, and `at` is the path itself. A segment that isn't valid
+    # percent-encoding doesn't match, because the request may be for another plug.
+    defp mounted?(path_info, at) do
+      path_info
+      |> Enum.take(length(at))
+      |> Enum.map(&decode_segment/1) == at
+    end
+
+    defp decode_segment(segment) do
+      URI.decode(segment)
+    rescue
+      ArgumentError -> nil
     end
 
     @doc """
