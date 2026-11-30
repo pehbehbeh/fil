@@ -56,12 +56,12 @@ defmodule Fil.Plugin.URLTest do
     end
 
     test "expires expires_in after the end of the window, or after signed_at", %{disk: disk} do
-      now = System.os_time(:second)
-      window_end = now - rem(now, 3600) + 3600
-      signed_at = DateTime.from_unix!(now - 60)
+      {window_start, expires} = Fil.WindowHelper.within(3600, fn -> expires(disk, window: 3600, expires_in: 1800) end)
+      signed_at = System.os_time(:second) - 60
+      signed_at_time = DateTime.from_unix!(signed_at)
 
-      assert expires(disk, window: 3600, expires_in: 1800) == window_end + 1800
-      assert expires(disk, signed_at: signed_at, expires_in: 300) == now - 60 + 300
+      assert expires == window_start + 3600 + 1800
+      assert expires(disk, signed_at: signed_at_time, expires_in: 300) == signed_at + 300
     end
 
     test "signs GET and PUT differently", %{disk: disk} do

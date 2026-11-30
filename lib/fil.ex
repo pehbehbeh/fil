@@ -1036,8 +1036,8 @@ defmodule Fil do
 
   ## Options
 
-  A disk can set defaults for `:expires_in`, `:disposition` and `:window` with the `:signed_url` option of
-  `Fil.disk/1`. The options of a call replace them.
+  A disk can set defaults for `:expires_in`, `:disposition` and `:window` with the `:signed_url` option of `Fil.disk/1`.
+  The options of a call replace them.
 
   #{NimbleOptions.docs(@signed_url_schema)}
 
@@ -1050,8 +1050,8 @@ defmodule Fil do
       #=> {:ok, "https://bucket.s3.eu-central-1.amazonaws.com/uploads/7f3a.pdf?...&response-content-disposition=..."}
 
   Each call signs a new URL, so a browser downloads an image again on every page that renders one. With `:window`, the
-  URL stays the same for the whole window and the browser can cache the file. Each URL works for at least
-  `:expires_in` and at most `:window` plus `:expires_in` seconds:
+  URL stays the same for the whole window and the browser can cache the file. Each URL works for at least `:expires_in`
+  and at most `:window` plus `:expires_in` seconds:
 
       Fil.signed_url(s3, "logos/acme.png", window: 3600, expires_in: 1800)
 
@@ -1094,11 +1094,11 @@ defmodule Fil do
 
     check_disposition!(opts)
     check_query!(opts[:query])
-    timed_opts = put_signing_time(opts)
+    signing_opts = put_signing_time(opts)
 
     # The file name for `disposition: :attachment` comes from the normalized path, so `docs/..` doesn't become `..`.
     with {:ok, ref} <- resolve(ref, :signed_url) do
-      run(ref, :signed_url, put_disposition(timed_opts, Path.basename(ref.path)))
+      run(ref, :signed_url, put_disposition(signing_opts, Path.basename(ref.path)))
     end
   end
 

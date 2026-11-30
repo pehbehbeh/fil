@@ -62,15 +62,13 @@ defmodule Fil.DiskTest do
         |> Fil.disk()
         |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
 
-      now = System.os_time(:second)
-      window_end = now - rem(now, 3600) + 3600
-      signed_at = DateTime.from_unix!(now - 60)
+      {window_start, windowed} = Fil.WindowHelper.within(3600, fn -> signed_query(disk, "logo.png") end)
+      signed_at = System.os_time(:second) - 60
+      signed_at_time = DateTime.from_unix!(signed_at)
+      with_signed_at = signed_query(disk, "logo.png", signed_at: signed_at_time)
 
-      windowed = signed_query(disk, "logo.png")
-      at = signed_query(disk, "logo.png", signed_at: signed_at)
-
-      assert String.to_integer(windowed["expires"]) == window_end + 1800
-      assert String.to_integer(at["expires"]) == now - 60 + 1800
+      assert String.to_integer(windowed["expires"]) == window_start + 3600 + 1800
+      assert String.to_integer(with_signed_at["expires"]) == signed_at + 1800
     end
 
     test "raise on options a disk can't set" do

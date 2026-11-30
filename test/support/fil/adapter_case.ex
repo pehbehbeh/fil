@@ -1508,15 +1508,16 @@ defmodule Fil.AdapterCase do
 
       test "signed URLs in the same window are the same, and download the file", %{disk: disk} do
         assert {:ok, _} = Fil.write(disk, "logos/acme.png", "PNG")
-        window_start = fn -> div(System.os_time(:second), 3600) end
-        started = window_start.()
 
-        assert {:ok, first} = Fil.signed_url(disk, "logos/acme.png", window: 3600, expires_in: 1800)
-        # Without a window, URLs signed within the same second are the same too.
-        Process.sleep(1100)
-        assert {:ok, second} = Fil.signed_url(disk, "logos/acme.png", window: 3600, expires_in: 1800)
+        {_start, {first, second}} =
+          Fil.WindowHelper.within(3600, fn ->
+            first = Fil.signed_url!(disk, "logos/acme.png", window: 3600, expires_in: 1800)
+            # Without a window, URLs signed within the same second are the same too.
+            Process.sleep(1100)
+            {first, Fil.signed_url!(disk, "logos/acme.png", window: 3600, expires_in: 1800)}
+          end)
 
-        if window_start.() == started, do: assert(first == second)
+        assert first == second
         assert {200, _headers, "PNG"} = fil_request(disk, :get, second, [])
       end
 

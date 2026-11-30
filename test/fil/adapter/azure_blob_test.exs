@@ -534,26 +534,24 @@ defmodule Fil.Adapter.AzureBlobTest do
     end
 
     test "expires expires_in after the end of the window, or after signed_at, without a start time" do
-      now = System.os_time(:second)
-      window_end = now - rem(now, 3600) + 3600
-      signed_at = DateTime.from_unix!(now - 60)
+      {window_start, url} =
+        Fil.WindowHelper.within(3600, fn -> Fil.signed_url!(disk(), "logo.png", window: 3600, expires_in: 1800) end)
 
-      windowed =
-        disk()
-        |> Fil.signed_url!("logo.png", window: 3600, expires_in: 1800)
-        |> url_query()
+      windowed = url_query(url)
+      now = DateTime.utc_now(:second)
+      signed_at = DateTime.add(now, -60)
 
-      at =
+      at_signed_at =
         disk()
         |> Fil.signed_url!("logo.png", signed_at: signed_at, expires_in: 300)
         |> url_query()
 
       assert {:ok, windowed_expiry, 0} = DateTime.from_iso8601(windowed["se"])
-      assert DateTime.to_unix(windowed_expiry) == window_end + 1800
-      assert {:ok, expiry, 0} = DateTime.from_iso8601(at["se"])
-      assert DateTime.to_unix(expiry) == now - 60 + 300
+      assert DateTime.to_unix(windowed_expiry) == window_start + 3600 + 1800
+      assert {:ok, expiry, 0} = DateTime.from_iso8601(at_signed_at["se"])
+      assert expiry == DateTime.add(signed_at, 300)
       refute Map.has_key?(windowed, "st")
-      refute Map.has_key?(at, "st")
+      refute Map.has_key?(at_signed_at, "st")
     end
 
     test "leaves the protocol open on an http endpoint" do

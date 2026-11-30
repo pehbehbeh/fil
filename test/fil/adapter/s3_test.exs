@@ -1600,13 +1600,10 @@ defmodule Fil.Adapter.S3Test do
     end
 
     test "presigns at the start of the window, until expires_in after its end" do
-      now = System.os_time(:second)
-      window_start = now - rem(now, 3600)
+      {window_start, url} =
+        Fil.WindowHelper.within(3600, fn -> Fil.signed_url!(disk(), "logo.png", window: 3600, expires_in: 1800) end)
 
-      query =
-        disk()
-        |> Fil.signed_url!("logo.png", window: 3600, expires_in: 1800)
-        |> query()
+      query = query(url)
 
       assert signed_at(query) == DateTime.from_unix!(window_start)
       assert query["X-Amz-Expires"] == "5400"
