@@ -158,15 +158,23 @@ defmodule Fil.Support.ObjectStore do
   # A directory of a hierarchical namespace: listed as a directory, with a name that doesn't end in `/`.
   defp folder?(name, stat), do: stat.type == :directory and not String.ends_with?(name, "/")
 
+  # Collects the pages in reverse and joins them once at the end: appending each page would copy everything collected
+  # so far, which takes seconds for a million keys.
   defp list_all(fetch, prefix, delimiter, token \\ nil, objects \\ [], prefixes \\ []) do
     with {:ok, page_objects, page_prefixes, next} <- fetch.(prefix, delimiter, token, nil) do
-      objects = objects ++ page_objects
-      prefixes = prefixes ++ page_prefixes
+      objects = [page_objects | objects]
+      prefixes = [page_prefixes | prefixes]
 
       if next in [nil, ""],
-        do: {:ok, objects, prefixes},
+        do: {:ok, join_pages(objects), join_pages(prefixes)},
         else: list_all(fetch, prefix, delimiter, next, objects, prefixes)
     end
+  end
+
+  defp join_pages(reversed_pages) do
+    reversed_pages
+    |> Enum.reverse()
+    |> Enum.concat()
   end
 
   # A directory marker is an empty object named like the listed directory, with or without the slash. Only listings

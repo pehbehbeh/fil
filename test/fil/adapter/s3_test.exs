@@ -1635,6 +1635,37 @@ defmodule Fil.Adapter.S3Test do
       assert {:error, %Fil.AccessDeniedError{reason: "AccessDenied"}} = Fil.rm_rf(disk(), "photos")
     end
 
+    test "deletes the keys of every page in listing order" do
+      pages = [
+        list_page(["photos/c.jpg", "photos/d.jpg"], "token-2"),
+        list_page(["photos/a.jpg"], "token-3"),
+        list_page(["photos/b.jpg"], nil)
+      ]
+
+      listings = Enum.map(pages, &response(200, &1))
+
+      deleted =
+        204
+        |> response()
+        |> List.duplicate(4)
+
+      stub(listings ++ deleted)
+
+      assert {:ok, 4} = Fil.rm_rf(disk(), "photos")
+
+      [_first, second, third | deletes] = requests()
+
+      assert second.query_params["continuation-token"] == "token-2"
+      assert third.query_params["continuation-token"] == "token-3"
+
+      assert Enum.map(deletes, & &1.request_path) == [
+               "/photos/c.jpg",
+               "/photos/d.jpg",
+               "/photos/a.jpg",
+               "/photos/b.jpg"
+             ]
+    end
+
     test "deletes nothing when there is nothing" do
       stub([response(200, empty_list())])
 
@@ -2290,6 +2321,20 @@ defmodule Fil.Adapter.S3Test do
         <Size>2048</Size>
       </Contents>
       <CommonPrefixes><Prefix>photos/2026/</Prefix></CommonPrefixes>
+    </ListBucketResult>
+    """
+  end
+
+  defp list_page(keys, next) do
+    contents = Enum.map_join(keys, &"<Contents><Key>#{&1}</Key><Size>1</Size></Contents>")
+    token = if next, do: "<NextContinuationToken>#{next}</NextContinuationToken>", else: ""
+
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult>
+      <IsTruncated>#{next != nil}</IsTruncated>
+      #{token}
+      #{contents}
     </ListBucketResult>
     """
   end
