@@ -152,7 +152,7 @@ commits on `main`, configured in `release-please-config.json` and `.release-plea
 
 - **Pull requests** are squashed (merge commits and rebase merging are off), with the title as the commit message and
   the description as its body. The title is a Conventional Commit (`feat(zip): read Zip64 archives`,
-  `fix: keep the content type on copy`), and the issue goes into the description (`Refs #73`), not the title. `feat`
+  `fix: keep the content type on copy`), and the issue goes into the description (`Closes #73`), not the title. `feat`
   and `fix` titles become changelog entries as they are, so write them for users. A breaking change gets a `!` after
   the type (`feat!: sign uploads with Fil.signed_upload/3`) and a `BREAKING CHANGE:` footer in the description that
   says what users have to change. Before 1.0, `feat` and breaking changes bump the minor version, everything else

@@ -257,6 +257,18 @@ defmodule Fil.Adapter.S3 do
   and those of AWS's tools do. Other objects, and objects on a server that ignores `partNumber` (RustFS 1.0.0 does),
   are read without a check. Use `:crc32` for large streams if you need the checksum of the file later.
 
+  ### Creating the bucket
+
+  `create_bucket/2` creates the disk's bucket with CreateBucket, in the disk's `:region`, for a seed or a test setup
+  against a local S3 such as RustFS. It isn't a `Fil` operation, so plugins don't see it and it emits no telemetry, and
+  its errors carry only `:reason`. In production, buckets usually come from infrastructure tools such as Terraform.
+
+  `public_read: true` sends a bucket policy (PutBucketPolicy) right after the bucket was created, because RustFS 1.0.7
+  accepts canned ACLs such as `x-amz-acl: public-read` and ignores them. On AWS, Block Public Access refuses public
+  policies on new buckets, so the policy fails with `Fil.AccessDeniedError` and the bucket stays, private. `Fil` doesn't
+  turn Block Public Access off. AWS answers a second CreateBucket for your own bucket in us-east-1 with a `200`, so
+  there the policy is sent again.
+
   ## Errors
 
   `:reason` is the error code from the response body (`"NoSuchKey"`), or `{:http_status, status}` when there's none.
@@ -266,7 +278,7 @@ defmodule Fil.Adapter.S3 do
   | S3 response | `Fil` error |
   | --- | --- |
   | `NoSuchKey`, or `404` | `Fil.NotFoundError` |
-  | `NoSuchBucket` | `Fil.ConfigurationError` |
+  | `NoSuchBucket`, `InvalidBucketName` | `Fil.ConfigurationError` |
   | a `400` for a copy whose source doesn't exist (checked with HeadObject) | `Fil.NotFoundError` |
   | `AccessDenied`, or `403` | `Fil.AccessDeniedError` |
   | `KeyTooLongError` | `Fil.InvalidPathError` |
@@ -274,6 +286,7 @@ defmodule Fil.Adapter.S3 do
   | a `size:` over 5 TiB | `Fil.InvalidContentError`, `reason: "EntityTooLarge"` |
   | a stream without a size that needs more than 10,000 parts | `Fil.InvalidContentError`, `reason: :too_many_parts` |
   | `PreconditionFailed`, `ConditionalRequestConflict` | `Fil.AlreadyExistsError` |
+  | `BucketAlreadyExists`: the name belongs to another AWS account | `Fil.AlreadyExistsError` |
   | an exclusive copy or move onto itself | `Fil.AlreadyExistsError`, `reason: :eexist` |
   | `412`, or a `409` without a code | `Fil.AlreadyExistsError` |
   | `NoSuchUpload`: an upload in parts was aborted from outside, by a lifecycle rule, say | `Fil.ConflictError` |
@@ -327,6 +340,103 @@ defmodule Fil.Adapter.S3 do
   ]
 
   @type t :: %__MODULE__{}
+
+  @create_bucket_schema NimbleOptions.new!(
+                          public_read: [
+                            type: :boolean,
+                            default: false,
+                            doc: """
+                            Lets anyone read every object in the bucket without a signature, with a bucket policy that
+                            allows anonymous `s3:GetObject` on the whole bucket, whatever the disk's `:root`. Listing
+                            and writing stay signed.
+                            """
+                          ]
+                        )
+
+  @doc """
+  Creates the bucket of `disk`, with its endpoint, region, credentials and `:req_options`.
+
+  Returns `{:ok, disk}`, also when you already own the bucket, so a seed or a test setup can run again. The options
+  apply only to a new bucket: an existing one is left as it is, except on AWS in us-east-1. See
+  [Creating the bucket](#module-creating-the-bucket).
+
+      disk =
+        Fil.disk(
+          adapter: Fil.Adapter.S3,
+          bucket: "uploads",
+          endpoint: "http://127.0.0.1:9000",
+          access_key_id: System.fetch_env!("S3_ACCESS_KEY_ID"),
+          secret_access_key: System.fetch_env!("S3_SECRET_ACCESS_KEY")
+        )
+
+      {:ok, disk} = Fil.Adapter.S3.create_bucket(disk, public_read: true)
+
+  ## Options
+
+  #{NimbleOptions.docs(@create_bucket_schema)}
+  """
+  @spec create_bucket(Fil.Disk.t(), keyword()) :: {:ok, Fil.Disk.t()} | {:error, Fil.error()}
+  def create_bucket(disk, opts \\ []) do
+    state = state!(disk)
+    opts = NimbleOptions.validate!(opts, @create_bucket_schema)
+
+    case Client.request(state, :put, "", body: location(state.region)) do
+      {:ok, %{status: 200}} -> put_public_read(state, disk, opts[:public_read])
+      {:ok, response} -> existing(disk, Client.error(response))
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Like `create_bucket/2`, but returns the disk and raises the error, so it can be piped:
+
+      disk = Fil.disk(...) |> Fil.Adapter.S3.create_bucket!()
+
+  """
+  @spec create_bucket!(Fil.Disk.t(), keyword()) :: Fil.Disk.t()
+  def create_bucket!(disk, opts \\ []) do
+    case create_bucket(disk, opts) do
+      {:ok, disk} -> disk
+      {:error, error} -> raise error
+    end
+  end
+
+  defp state!(%Fil.Disk{adapter: {__MODULE__, state}}), do: state
+  defp state!(disk), do: raise(ArgumentError, "expected a disk with #{inspect(__MODULE__)}, got: #{inspect(disk)}")
+
+  # us-east-1 is the default location, and AWS refuses it as a `LocationConstraint`.
+  defp location("us-east-1"), do: nil
+
+  defp location(region) do
+    ~s(<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">) <>
+      "<LocationConstraint>#{region}</LocationConstraint></CreateBucketConfiguration>"
+  end
+
+  defp put_public_read(_state, disk, false), do: {:ok, disk}
+
+  defp put_public_read(state, disk, true) do
+    policy =
+      JSON.encode!(%{
+        "Version" => "2012-10-17",
+        "Statement" => [
+          %{
+            "Effect" => "Allow",
+            "Principal" => "*",
+            "Action" => ["s3:GetObject"],
+            "Resource" => ["arn:aws:s3:::#{state.bucket}/*"]
+          }
+        ]
+      })
+
+    case Client.request(state, :put, "", params: [{"policy", ""}], body: policy) do
+      {:ok, %{status: status}} when status in 200..299 -> {:ok, disk}
+      {:ok, response} -> {:error, Client.error(response)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp existing(disk, %{reason: "BucketAlreadyOwnedByYou"}), do: {:ok, disk}
+  defp existing(_disk, error), do: {:error, error}
 
   @impl Fil.Adapter
   def init(opts) do

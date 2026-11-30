@@ -184,6 +184,7 @@ defmodule Fil.Adapter.AzureBlob.Client do
     "ContainerQuotaExceeded" => Fil.StorageFullError,
     "ServerBusy" => Fil.UnavailableError,
     "OperationTimedOut" => Fil.UnavailableError,
+    "ContainerBeingDeleted" => Fil.UnavailableError,
     "InternalError" => Fil.UnavailableError
   }
 
