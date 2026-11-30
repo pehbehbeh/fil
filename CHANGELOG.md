@@ -4,16 +4,6 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-
-- `Fil.Adapter.AzureBlob.create_container/2` and `Fil.Adapter.S3.create_bucket/2` create the container or bucket of a
-  disk with its endpoint, credentials and `:req_options`, for seeds and test setups against Azurite or RustFS. A
-  container or bucket you already own counts as created, and the bang variants return the disk, so they pipe after
-  `Fil.disk/1`. `public_access: :blob | :container` makes a new Azure container public, and `public_read: true` sends an
-  S3 bucket policy that lets anyone read the objects. ([#88](https://github.com/pehbehbeh/fil/pull/88))
-
 ## [0.3.0] - 2026-11-30
 
 ### Added
@@ -292,7 +282,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - First release.
 
-[Unreleased]: https://github.com/pehbehbeh/fil/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/pehbehbeh/fil/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/pehbehbeh/fil/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/pehbehbeh/fil/releases/tag/v0.1.0
