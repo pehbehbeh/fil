@@ -24,6 +24,7 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
   @local_header_size 30
   @zip64_extra 0x0001
   @timestamp_extra 0x5455
+  @max_name 1024
 
   @doc """
   The entries of the archive that are part of the disk, in the archive's order and the first of each name. An entry
@@ -204,13 +205,12 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
     end
   end
 
+  # A name can be 64 KiB, and a deep one costs every recursive listing work for each of its parents.
   defp disk_path(name) do
-    {path, type} =
-      name
-      |> decode_name()
-      |> split_slash()
+    decoded = decode_name(name)
+    {path, type} = split_slash(decoded)
 
-    case Fil.Support.Path.normalize(path) do
+    case byte_size(decoded) <= @max_name && Fil.Support.Path.normalize(path) do
       {:ok, ^path} when path != "." -> {:ok, path, type}
       _other -> :error
     end

@@ -127,12 +127,12 @@ defmodule Fil.Adapter.Zip do
   ### Entry names
 
   Only entries whose names are already normalized paths are part of the disk. An entry whose name climbs above the
-  archive's root (`../evil.txt`), starts with `/`, or has `.` segments or repeated slashes is left out of listings and
-  can't be read. Two entries with the same name are one file, the first in the archive. A name can be a file and a
-  directory at once (`a` and `a/b.txt`), like keys on an object store: a listing shows both, and a stat finds the
-  file. Backslashes are part of a name, because the zip format separates directories with `/` only. Names are read
-  as UTF-8, and names that aren't valid UTF-8 as Latin-1, with the UTF-8 flag or without (zip's own default, CP437,
-  differs in its upper half).
+  archive's root (`../evil.txt`), starts with `/`, has `.` segments or repeated slashes, or is longer than 1,024 bytes
+  is left out of listings and can't be read. Two entries with the same name are one file, the first in the archive. A
+  name can be a file and a directory at once (`a` and `a/b.txt`), like keys on an object store: a listing shows both,
+  and a stat finds the file. Backslashes are part of a name, because the zip format separates directories with `/`
+  only. Names are read as UTF-8, and names that aren't valid UTF-8 as Latin-1, with the UTF-8 flag or without (zip's
+  own default, CP437, differs in its upper half).
 
   ### Damage
 
