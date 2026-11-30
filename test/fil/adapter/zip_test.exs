@@ -466,6 +466,18 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, "a/b.txt")
     end
 
+    test "longer than 1,024 bytes are left out", %{archives: archives} do
+      long = String.duplicate("a/", 512) <> "f.txt"
+      limit = String.duplicate("b", 1024)
+      bytes = ZipHelper.build([%{name: long, content: "long"}, %{name: limit, content: "limit"}])
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == [limit]
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, long)
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "a")
+    end
+
     test "that aren't UTF-8 are read as Latin-1, with the UTF-8 flag or without", %{archives: archives} do
       bytes =
         ZipHelper.build([
