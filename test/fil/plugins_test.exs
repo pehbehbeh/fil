@@ -273,6 +273,26 @@ defmodule Fil.PluginsTest do
       assert_received {:in, :source, :rm}
     end
 
+    test "a move across disks whose delete fails leaves the copy", %{disk: disk, tmp_dir: tmp_dir} do
+      disk =
+        Fil.attach(disk, :deny, fn
+          %Op{name: :rm} = op, _next, _opts -> Op.put_result(op, {:error, %Fil.AccessDeniedError{reason: :eacces}})
+          op, next, _opts -> next.(op)
+        end)
+
+      other = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "other"))
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+
+      assert {:error, error} =
+               disk
+               |> Fil.ref("a.txt")
+               |> Fil.rename(Fil.ref(other, "a.txt"))
+
+      assert error == %Fil.AccessDeniedError{op: :rename, path: "a.txt", disk: disk, reason: :eacces}
+      assert Fil.read(disk, "a.txt") == {:ok, "content"}
+      assert Fil.read(other, "a.txt") == {:ok, "content"}
+    end
+
     test "a plugin that changes the size of reads reports the same size from stat and ls", %{disk: disk} do
       doubled = Fil.PluginHelper.double_reads(disk, &(&1 * 2))
 

@@ -370,7 +370,9 @@ before the adapter sees it, so a rewritten path can't escape the disk root eithe
 A `Fil.cp/3` or `Fil.rename/3` within one disk is a single `:cp` or `:rename` operation, with the destination in
 `op.dest`. Across two disks, `Fil` streams from the source disk and writes the stream to the destination disk (and
 deletes the source after a rename), so each disk's plugins see ordinary reads, writes and deletes. In
-`Fil.Telemetry`, those operations are nested in a `:cp` or `:rename` event.
+`Fil.Telemetry`, those operations are nested in a `:cp` or `:rename` event. A rename off a disk with
+`Fil.Plugin.ReadOnly` is refused before the read, so no plugin sees it. A plugin of your own that refuses deletes fails
+the rename on the delete, after the copy.
 
 ## Writing other files
 

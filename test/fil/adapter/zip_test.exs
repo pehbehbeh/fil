@@ -683,6 +683,20 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.AccessDeniedError{op: :cp}} = Fil.cp(archive, Fil.ref(disk, "c.zip"))
       assert Fil.read(disk, "a.txt") == {:ok, "abc"}
     end
+
+    test "refuse a move to another disk before the copy", %{disk: disk, archives: archives} do
+      moved = Fil.ref(archives, "moved.txt")
+
+      assert {:error, error} =
+               disk
+               |> Fil.ref("a.txt")
+               |> Fil.rename(moved)
+
+      assert error == %Fil.AccessDeniedError{op: :rename, path: "a.txt", disk: disk, reason: :read_only}
+      assert archive_calls() == []
+      refute Fil.exists?(moved)
+      assert Fil.read(disk, "a.txt") == {:ok, "abc"}
+    end
   end
 
   describe "URLs" do

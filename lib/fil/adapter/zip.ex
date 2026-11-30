@@ -98,7 +98,7 @@ defmodule Fil.Adapter.Zip do
   ### `Fil.rename/4`
 
     * Calls no storage and returns a `Fil.AccessDeniedError` with `reason: :read_only`.
-    * A move to another disk copies the entry, then fails to remove it here. The copy stays (see `Fil.rename/2`).
+    * A move to another disk returns the same error before anything is copied, and the entry stays in the archive.
 
   ### `Fil.url/3`, `Fil.signed_url/3` and `Fil.signed_upload/3`
 
@@ -161,7 +161,7 @@ defmodule Fil.Adapter.Zip do
   | Situation | `Fil` error | `:reason` |
   | --- | --- | --- |
   | a missing file or directory in the archive | `Fil.NotFoundError` | `:enoent` |
-  | a write, a removal, a copy or a move within the disk | `Fil.AccessDeniedError` | `:read_only` |
+  | a write, a removal, a copy within the disk, or a move | `Fil.AccessDeniedError` | `:read_only` |
   | an entry whose content doesn't match its CRC-32 | `Fil.ChecksumMismatchError` | `:checksum_mismatch` |
   | a damaged entry | `Fil.ChecksumMismatchError` | `{:bad_entry, where}` |
   | an encrypted entry | `Fil.UnsupportedError` | `:encrypted` |
@@ -198,6 +198,9 @@ defmodule Fil.Adapter.Zip do
 
   @impl Fil.Adapter
   def address(%__MODULE__{archive: %Fil.Ref{disk: disk, path: path}}), do: {Fil.Disk.address(disk), path}
+
+  @impl Fil.Adapter
+  def read_only?(_state), do: true
 
   @impl Fil.Adapter
   def read(state, path, opts) do
