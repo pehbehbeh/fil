@@ -257,8 +257,8 @@ defmodule Fil.Adapter.AzureBlob do
   | `AccountLimitExceeded`, `ContainerQuotaExceeded` | `Fil.StorageFullError` |
   | a signed URL or upload without `:account_key` | `Fil.UnsupportedError`, `reason: :missing_credentials` |
   | a signed URL or upload with `query:` | `Fil.UnsupportedError`, `reason: :unsigned_query` |
-  | `ServerBusy`, `OperationTimedOut`, `InternalError`, `429`, `5xx` | `Fil.UnavailableError` |
-  | `ContainerBeingDeleted`, from `create_container/2` | `Fil.UnavailableError` |
+  | `ServerBusy`, `OperationTimedOut`, `InternalError`, `ContainerBeingDeleted` | `Fil.UnavailableError` |
+  | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing | `Fil.UnavailableError` |
   | a copy that Azure reports as failed or aborted | `Fil.UnknownError`, `reason: {:copy_status, status}` |
   | a copy still pending after a minute | `Fil.UnavailableError`, `reason: :copy_pending` |

@@ -357,7 +357,8 @@ defmodule Fil.Adapter.S3 do
   Creates the bucket of `disk`, with its endpoint, region, credentials and `:req_options`.
 
   Returns `{:ok, disk}`, also when you already own the bucket, so a seed or a test setup can run again. The options
-  apply only to a new bucket: an existing one is left as it is. See [Creating the bucket](#module-creating-the-bucket).
+  apply only to a new bucket: an existing one is left as it is, except on AWS in us-east-1. See
+  [Creating the bucket](#module-creating-the-bucket).
 
       disk =
         Fil.disk(
