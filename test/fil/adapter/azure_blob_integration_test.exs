@@ -87,6 +87,28 @@ defmodule Fil.Adapter.AzureBlobIntegrationTest do
     end
   end
 
+  describe "create_container/2" do
+    test "creates a container anyone can read blobs from, and leaves it alone the second time" do
+      container = Emulator.unique_name("fil-create")
+      on_exit(fn -> Emulator.delete_azure_container(container) end)
+
+      disk =
+        Fil.disk(
+          [adapter: AzureBlob, container: container, endpoint: Emulator.url(:azure_blob)] ++
+            Emulator.azure_blob_credentials()
+        )
+
+      assert AzureBlob.create_container!(disk, public_access: :blob) == disk
+      assert {:ok, ^disk} = AzureBlob.create_container(disk)
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+
+      {:ok, url} = Fil.url(disk, "a.txt")
+      assert {:ok, %{status: 200, body: "content"}} = Req.get(url, retry: false)
+      list_url = Emulator.url(:azure_blob) <> "/#{container}?restype=container&comp=list"
+      assert {:ok, %{status: 403}} = Req.get(list_url, retry: false)
+    end
+  end
+
   describe "signed uploads" do
     test "with if_exists: :error, a second upload is refused by the SAS permission alone", %{disk: disk} do
       assert {:ok, upload} = Fil.signed_upload(disk, "a.png", content_type: "image/png", if_exists: :error)

@@ -149,6 +149,62 @@ defmodule Fil.Adapter.AzureBlobTest do
     end
   end
 
+  describe "create_container/2" do
+    test "creates the disk's container with Create Container and returns the disk" do
+      stub([response(201)])
+      uploads = disk(root: "uploads")
+
+      assert AzureBlob.create_container(uploads) == {:ok, uploads}
+
+      request = request!()
+      assert {request.method, request.request_path, request.query_string} == {"PUT", "/c", "restype=container"}
+      assert header(request, "authorization") =~ ~r"^SharedKey acct:"
+      assert header(request, "x-ms-blob-public-access") == nil
+    end
+
+    test "public_access: sends the access level" do
+      for level <- [:blob, :container] do
+        stub([response(201)])
+
+        assert {:ok, _disk} = AzureBlob.create_container(disk(), public_access: level)
+        assert header(request!(), "x-ms-blob-public-access") == Atom.to_string(level)
+      end
+    end
+
+    test "a container that already exists is created" do
+      stub([response(409, error_xml("ContainerAlreadyExists"), [{"x-ms-error-code", "ContainerAlreadyExists"}])])
+
+      assert {:ok, _disk} = AzureBlob.create_container(disk())
+    end
+
+    test "returns the mapped error with only its reason" do
+      for {code, error} <- [
+            {"ContainerBeingDeleted", Fil.UnavailableError},
+            {"AuthorizationPermissionMismatch", Fil.AccessDeniedError},
+            {"InvalidResourceName", Fil.ConfigurationError}
+          ] do
+        stub([response(409, "", [{"x-ms-error-code", code}])])
+
+        assert {:error, %^error{reason: ^code, op: nil, path: nil, disk: nil}} = AzureBlob.create_container(disk())
+      end
+    end
+
+    test "the bang variant returns the disk or raises the error" do
+      stub([response(201)])
+      assert AzureBlob.create_container!(disk()) == disk()
+
+      stub([response(403, "", [{"x-ms-error-code", "AuthenticationFailed"}])])
+      assert_raise Fil.AccessDeniedError, fn -> AzureBlob.create_container!(disk()) end
+    end
+
+    test "raises for another adapter or an unknown option" do
+      memory = Fil.disk(adapter: Fil.Adapter.Memory)
+      assert_raise ArgumentError, ~r/Fil.Adapter.AzureBlob/, fn -> AzureBlob.create_container(memory) end
+
+      assert_raise NimbleOptions.ValidationError, fn -> AzureBlob.create_container(disk(), public_access: :all) end
+    end
+  end
+
   describe "write/3" do
     test "puts a block blob with its size, content type and if-none-match" do
       stub([response(201)])

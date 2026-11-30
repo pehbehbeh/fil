@@ -229,6 +229,14 @@ defmodule Fil.Adapter.AzureBlob do
   on a flat account, the directories stay after the files in them are removed, `Fil.rm/3` of a directory with files
   in it fails, and `Fil.rm_rf/3` removes the files and leaves the directories.
 
+  ### Creating the container
+
+  A fresh Azurite has no containers, and every request to a missing one fails with `Fil.ConfigurationError`
+  (`reason: "ContainerNotFound"`). `create_container/2` creates the disk's container with Create Container, for a seed
+  or a test setup. It isn't a `Fil` operation, so plugins don't see it and it emits no telemetry, and its errors carry
+  only `:reason`. A disk with a SAS token needs an account SAS that may create containers, or gets Azure's refusal back.
+  In production, containers usually come from infrastructure tools such as Terraform or Bicep.
+
   ## Errors
 
   `:reason` is the error code from the `x-ms-error-code` header (`"BlobNotFound"`), or `{:http_status, status}` when
@@ -250,6 +258,7 @@ defmodule Fil.Adapter.AzureBlob do
   | a signed URL or upload without `:account_key` | `Fil.UnsupportedError`, `reason: :missing_credentials` |
   | a signed URL or upload with `query:` | `Fil.UnsupportedError`, `reason: :unsigned_query` |
   | `ServerBusy`, `OperationTimedOut`, `InternalError`, `429`, `5xx` | `Fil.UnavailableError` |
+  | `ContainerBeingDeleted`, from `create_container/2` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing | `Fil.UnavailableError` |
   | a copy that Azure reports as failed or aborted | `Fil.UnknownError`, `reason: {:copy_status, status}` |
   | a copy still pending after a minute | `Fil.UnavailableError`, `reason: :copy_pending` |
@@ -296,6 +305,75 @@ defmodule Fil.Adapter.AzureBlob do
   ]
 
   @type t :: %__MODULE__{}
+
+  @create_container_schema NimbleOptions.new!(
+                             public_access: [
+                               type: {:in, [:blob, :container]},
+                               doc: """
+                               Lets anyone read the container without a signature, sent as `x-ms-blob-public-access`:
+                               `:blob` allows reading blobs, `:container` listing them too. Without it, the container is
+                               private.
+                               """
+                             ]
+                           )
+
+  @doc """
+  Creates the container of `disk`, with its endpoint, credentials and `:req_options`.
+
+  Returns `{:ok, disk}`, also when the container already exists, so a seed or a test setup can run again. The options
+  apply only to a new container: an existing one is left as it is. See
+  [Creating the container](#module-creating-the-container).
+
+      disk =
+        Fil.disk(
+          adapter: Fil.Adapter.AzureBlob,
+          account: "devstoreaccount1",
+          container: "uploads",
+          endpoint: "http://127.0.0.1:10000/devstoreaccount1",
+          account_key: System.fetch_env!("AZURITE_ACCOUNT_KEY")
+        )
+
+      {:ok, disk} = Fil.Adapter.AzureBlob.create_container(disk, public_access: :blob)
+
+  ## Options
+
+  #{NimbleOptions.docs(@create_container_schema)}
+  """
+  @spec create_container(Fil.Disk.t(), keyword()) :: {:ok, Fil.Disk.t()} | {:error, Fil.error()}
+  def create_container(disk, opts \\ []) do
+    state = state!(disk)
+    opts = NimbleOptions.validate!(opts, @create_container_schema)
+    headers = [{"content-length", "0"} | public_access_header(opts[:public_access])]
+
+    case Client.request(state, :put, "", params: [{"restype", "container"}], headers: headers) do
+      {:ok, %{status: 201}} -> {:ok, disk}
+      {:ok, response} -> existing(disk, Client.error(response))
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Like `create_container/2`, but returns the disk and raises the error, so it can be piped:
+
+      disk = Fil.disk(...) |> Fil.Adapter.AzureBlob.create_container!()
+
+  """
+  @spec create_container!(Fil.Disk.t(), keyword()) :: Fil.Disk.t()
+  def create_container!(disk, opts \\ []) do
+    case create_container(disk, opts) do
+      {:ok, disk} -> disk
+      {:error, error} -> raise error
+    end
+  end
+
+  defp state!(%Fil.Disk{adapter: {__MODULE__, state}}), do: state
+  defp state!(disk), do: raise(ArgumentError, "expected a disk with #{inspect(__MODULE__)}, got: #{inspect(disk)}")
+
+  defp public_access_header(nil), do: []
+  defp public_access_header(level), do: [{"x-ms-blob-public-access", Atom.to_string(level)}]
+
+  defp existing(disk, %{reason: "ContainerAlreadyExists"}), do: {:ok, disk}
+  defp existing(_disk, error), do: {:error, error}
 
   @impl Fil.Adapter
   def init(opts) do

@@ -69,6 +69,34 @@ defmodule Fil.Adapter.S3IntegrationTest do
     end
   end
 
+  describe "create_bucket/2" do
+    test "creates a bucket anyone can read objects from, and leaves it alone the second time" do
+      bucket = Emulator.unique_name("fil-create")
+      on_exit(fn -> Emulator.delete_s3_bucket(bucket) end)
+
+      disk =
+        Fil.disk(
+          [adapter: S3, bucket: bucket, root: "uploads", endpoint: Emulator.url(:s3), path_style: true] ++
+            Emulator.s3_credentials()
+        )
+
+      assert S3.create_bucket!(disk, public_read: true) == disk
+      assert {:ok, ^disk} = S3.create_bucket(disk)
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+
+      {:ok, url} = Fil.url(disk, "a.txt")
+      assert {:ok, %{status: 200, body: "content"}} = Req.get(url, retry: false)
+      assert {:ok, %{status: 403}} = Req.get(Emulator.url(:s3) <> "/#{bucket}?list-type=2", retry: false)
+      assert {:ok, %{status: 403}} = Req.put(url, body: "anonymous", retry: false)
+    end
+
+    test "a bucket name S3 doesn't allow is a configuration error" do
+      disk = Fil.disk([adapter: S3, bucket: "Not_Valid", endpoint: Emulator.url(:s3)] ++ Emulator.s3_credentials())
+
+      assert {:error, %Fil.ConfigurationError{reason: "InvalidBucketName"}} = S3.create_bucket(disk)
+    end
+  end
+
   describe "directory markers" do
     test "are directories in recursive listings, but not on their own for dir?", %{disk: disk} = context do
       assert {:ok, _} = Fil.write(disk, "photos/a.jpg", "a")

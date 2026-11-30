@@ -170,11 +170,13 @@ defmodule Fil.Adapter.S3.Client do
   @codes %{
     "NoSuchKey" => Fil.NotFoundError,
     "NoSuchBucket" => Fil.ConfigurationError,
+    "InvalidBucketName" => Fil.ConfigurationError,
     "AccessDenied" => Fil.AccessDeniedError,
     "EntityTooLarge" => Fil.InvalidContentError,
     "KeyTooLongError" => Fil.InvalidPathError,
     "PreconditionFailed" => Fil.AlreadyExistsError,
     "ConditionalRequestConflict" => Fil.AlreadyExistsError,
+    "BucketAlreadyExists" => Fil.AlreadyExistsError,
     "BadDigest" => Fil.ChecksumMismatchError,
     "NoSuchUpload" => Fil.ConflictError,
     "SlowDown" => Fil.UnavailableError,

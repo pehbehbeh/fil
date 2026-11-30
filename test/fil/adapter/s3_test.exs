@@ -312,6 +312,91 @@ defmodule Fil.Adapter.S3Test do
     end
   end
 
+  describe "create_bucket/2" do
+    test "creates the disk's bucket in its region and returns the disk" do
+      stub([response(200)])
+      uploads = disk(root: "uploads")
+
+      assert S3.create_bucket(uploads) == {:ok, uploads}
+
+      request = request!()
+
+      assert {request.method, request.host, request.request_path} ==
+               {"PUT", "bucket.s3.eu-central-1.amazonaws.com", "/"}
+
+      assert header(request, "authorization") =~ "AWS4-HMAC-SHA256"
+      assert request.assigns.body =~ "<LocationConstraint>eu-central-1</LocationConstraint>"
+    end
+
+    test "sends no location in us-east-1" do
+      stub([response(200)])
+
+      us_east = disk(region: "us-east-1")
+      assert {:ok, _disk} = S3.create_bucket(us_east)
+      assert request!().assigns.body == ""
+    end
+
+    test "public_read: allows anonymous reads of the whole bucket after creating it" do
+      stub([response(200), response(204)])
+
+      uploads = disk(root: "uploads")
+      assert {:ok, _disk} = S3.create_bucket(uploads, public_read: true)
+
+      [_create, policy] = requests()
+      assert {policy.method, policy.request_path, policy.query_string} == {"PUT", "/", "policy="}
+
+      assert JSON.decode!(policy.assigns.body) == %{
+               "Version" => "2012-10-17",
+               "Statement" => [
+                 %{
+                   "Effect" => "Allow",
+                   "Principal" => "*",
+                   "Action" => ["s3:GetObject"],
+                   "Resource" => ["arn:aws:s3:::bucket/*"]
+                 }
+               ]
+             }
+    end
+
+    test "a bucket of its own is created, and is left as it is" do
+      stub([response(409, error_xml("BucketAlreadyOwnedByYou"))])
+
+      assert {:ok, _disk} = S3.create_bucket(disk(), public_read: true)
+    end
+
+    test "a refused policy returns its error" do
+      stub([response(200), response(403, error_xml("AccessDenied"))])
+
+      assert {:error, %Fil.AccessDeniedError{reason: "AccessDenied"}} = S3.create_bucket(disk(), public_read: true)
+    end
+
+    test "returns the mapped error with only its reason" do
+      for {code, error} <- [
+            {"BucketAlreadyExists", Fil.AlreadyExistsError},
+            {"InvalidBucketName", Fil.ConfigurationError},
+            {"AccessDenied", Fil.AccessDeniedError}
+          ] do
+        stub([response(409, error_xml(code))])
+
+        assert {:error, %^error{reason: ^code, op: nil, path: nil, disk: nil}} = S3.create_bucket(disk())
+      end
+    end
+
+    test "the bang variant returns the disk or raises the error" do
+      stub([response(200)])
+      assert S3.create_bucket!(disk()) == disk()
+
+      stub([response(409, error_xml("BucketAlreadyExists"))])
+      assert_raise Fil.AlreadyExistsError, fn -> S3.create_bucket!(disk()) end
+    end
+
+    test "raises for another adapter or an unknown option" do
+      memory = Fil.disk(adapter: Fil.Adapter.Memory)
+      assert_raise ArgumentError, ~r/Fil.Adapter.S3/, fn -> S3.create_bucket(memory) end
+      assert_raise NimbleOptions.ValidationError, fn -> S3.create_bucket(disk(), public_read: :yes) end
+    end
+  end
+
   describe "write/3" do
     test "sends a PutObject" do
       stub([response(200)])
