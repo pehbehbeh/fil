@@ -166,7 +166,8 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
       compressed_size: compressed_size,
       size: size,
       offset: offset,
-      local_guess: name_length + extra_length
+      local_guess: name_length + extra_length,
+      cd_offset: cd_offset
     }
 
     with {:ok, header} <- header(fields, extras(extra, %{}), {time, date}, {cd_offset, name_length}) do
