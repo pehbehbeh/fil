@@ -245,6 +245,14 @@ defmodule Fil.Disk do
       (Code.ensure_loaded?(module) and function_exported?(module, :binds_uploads?, 1) and module.binds_uploads?(state))
   end
 
+  @doc false
+  # `Fil.attach/4` takes any name, so `Fil.Plugin.ReadOnly` is found by its callback.
+  @spec read_only?(t()) :: boolean()
+  def read_only?(%__MODULE__{adapter: {module, state}, plugins: plugins}) do
+    Enum.any?(plugins, &match?({_name, {Fil.Plugin.ReadOnly, :call}, _opts}, &1)) or
+      (Code.ensure_loaded?(module) and function_exported?(module, :read_only?, 1) and module.read_only?(state))
+  end
+
   @doc """
   A short, human readable label for the disk's adapter.
 

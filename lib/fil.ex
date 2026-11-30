@@ -945,8 +945,10 @@ defmodule Fil do
   Moves a file and returns the destination ref.
 
   Within one disk, `Fil` uses the adapter's native rename. Across disks, it copies the file and then deletes the source.
-  If the delete fails, the copy stays at the destination, the source stays where it was, and the error is the delete's,
-  with `op: :rename` and the source's path and disk.
+  A move off a read-only disk (`Fil.Plugin.ReadOnly` or `Fil.Adapter.Zip`) returns a `Fil.AccessDeniedError` with
+  `reason: :read_only` before anything is copied. If the delete fails for another reason, the copy stays at the
+  destination, the source stays where it was, and the error is the delete's, with `op: :rename` and the source's path
+  and disk.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> Fil.write!(disk, "draft.txt", "World")
@@ -1629,9 +1631,19 @@ defmodule Fil do
   end
 
   defp cross_disk(:rename, src, dest, opts) do
-    with {:ok, dest_ref} <- cross_disk(:cp, src, dest, opts),
+    with :ok <- check_writable(src),
+         {:ok, dest_ref} <- cross_disk(:cp, src, dest, opts),
          {:ok, _} <- rm(src) do
       {:ok, dest_ref}
+    end
+  end
+
+  # The delete of a read-only source would fail after the copy and leave the copy behind, so the move fails first.
+  defp check_writable(%Ref{disk: disk, path: path}) do
+    if Disk.read_only?(disk) do
+      {:error, %Fil.AccessDeniedError{path: path, disk: disk, reason: :read_only}}
+    else
+      :ok
     end
   end
 

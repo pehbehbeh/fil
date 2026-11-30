@@ -67,15 +67,39 @@ defmodule Fil.Plugin.ReadOnlyTest do
     refute Fil.exists?(disk, "incoming.txt")
   end
 
-  test "refuses moves off the disk on the delete, after the copy", %{disk: disk} do
+  test "refuses moves off the disk before the copy", %{disk: disk} do
     other = Fil.disk(adapter: Memory, root: "other")
     notes = Fil.ref(disk, "notes.txt")
 
     assert {:error, error} = Fil.rename(notes, Fil.ref(other, "moved.txt"))
 
-    assert %Fil.AccessDeniedError{op: :rename, path: "notes.txt", disk: ^disk, reason: :read_only} = error
+    assert error == %Fil.AccessDeniedError{op: :rename, path: "notes.txt", disk: disk, reason: :read_only}
     assert Fil.read(notes) == {:ok, "keep"}
-    assert Fil.read(other, "moved.txt") == {:ok, "keep"}
+    refute Fil.exists?(other, "moved.txt")
+  end
+
+  test "refuses moves off the disk under another name", %{writable: writable} do
+    disk = Fil.attach(writable, :archive, {ReadOnly, :call})
+    other = Fil.disk(adapter: Memory, root: "other")
+
+    assert disk
+           |> Fil.ref("notes.txt")
+           |> Fil.rename(Fil.ref(other, "moved.txt"))
+           |> read_only?()
+
+    refute Fil.exists?(other, "moved.txt")
+  end
+
+  test "leaves the destination of a refused move with if_exists: :overwrite", %{disk: disk} do
+    other = Fil.disk(adapter: Memory, root: "other")
+    Fil.write!(other, "moved.txt", "old")
+
+    assert disk
+           |> Fil.ref("notes.txt")
+           |> Fil.rename(Fil.ref(other, "moved.txt"), if_exists: :overwrite)
+           |> read_only?()
+
+    assert Fil.read(other, "moved.txt") == {:ok, "old"}
   end
 
   test "copies to another disk", %{disk: disk} do

@@ -247,6 +247,15 @@ defmodule Fil.Adapter do
   @callback binds_uploads?(state()) :: boolean()
 
   @doc """
+  Whether the storage refuses every change, such as `Fil.Adapter.Zip`.
+
+  Optional, and `false` without it. A move to another disk copies the file and then deletes it here, so `Fil.rename/2`
+  refuses a move off a read-only disk before the copy, with the `Fil.AccessDeniedError` and `reason: :read_only` that
+  the delete would return.
+  """
+  @callback read_only?(state()) :: boolean()
+
+  @doc """
   Returns the address of the files: what decides which file a path names, such as the root directory, or the bucket and
   prefix.
 
@@ -256,5 +265,5 @@ defmodule Fil.Adapter do
   """
   @callback address(state()) :: term()
 
-  @optional_callbacks stream: 3, url: 3, signed_url: 3, signed_upload: 3, binds_uploads?: 1, address: 1
+  @optional_callbacks stream: 3, url: 3, signed_url: 3, signed_upload: 3, binds_uploads?: 1, read_only?: 1, address: 1
 end
