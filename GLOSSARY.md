@@ -70,6 +70,13 @@ _Avoid_: request
 A look at content or a result without changing it (`Fil.Op.scan_content/4`, `Fil.Op.scan_result/4`). A scan refuses
 content by raising `Fil.InvalidContentError`.
 
+## URLs
+
+**Window**:
+A time span in which every signed URL for the same file is the same, so a browser can cache what it downloads. Each URL
+stays valid for its own minimum time after the window ends.
+_Avoid_: cache window, bucket
+
 ## Uploads
 
 **Signed upload**:
