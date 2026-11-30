@@ -681,12 +681,16 @@ defmodule Fil.AdapterCase do
           end)
 
         for path <- ["kept.txt", "new.txt"] do
-          assert {:error, %Fil.InvalidContentError{op: :write, path: ^path, reason: :empty}} =
+          assert {:error, %Fil.InvalidContentError{op: :write, path: ^path, reason: :empty} = error} =
                    Fil.write(rejecting, path, Stream.map([], & &1), size: 0)
+
+          assert error.disk == rejecting
         end
 
         assert Fil.read(disk, "kept.txt") == {:ok, "original"}
         refute Fil.exists?(disk, "new.txt")
+        assert {:ok, [kept]} = Fil.ls(disk)
+        assert kept.path == "kept.txt"
       end
 
       test "scanning content keeps it, its chunks and its size", %{disk: disk} do
