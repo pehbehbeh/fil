@@ -86,6 +86,15 @@ defmodule Fil.Adapter.LocalTest do
 
       assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Local.read(state, "../root-sibling/secret.txt", [])
     end
+
+    test "lets every path through when the root is /", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+      root = Fil.disk(adapter: Local, root: "/")
+      path = String.trim_leading(tmp_dir, "/") <> "/primary/a.txt"
+
+      assert Fil.read(root, path) == {:ok, "content"}
+      assert {:ok, %Fil.Stat{type: :directory}} = Fil.stat(root, ".")
+    end
   end
 
   describe "writes" do
