@@ -36,9 +36,6 @@ defmodule Fil.Adapter do
   | paths | relative to the working directory, or absolute | relative to the disk root, never above it |
   | control characters in a path | allowed, except NUL | `{:error, %Fil.InvalidPathError{}}` |
 
-  The control characters are `0x00` to `0x1F` and `0x7F`. A newline in a path would break storage that signs
-  newline-separated fields, such as Azure's SAS, so `Fil` refuses them on every adapter.
-
   An exclusive write is `File.write/3` with `[:exclusive]`, and `c:write/4` with `if_exists: :error`. An exclusive copy
   or move is `c:cp/4` or `c:rename/4` with `if_exists: :error`. It fails with the destination's path and leaves both
   files as they were.
@@ -51,6 +48,11 @@ defmodule Fil.Adapter do
 
   Where an adapter returns `:ok`, the `Fil` function returns `{:ok, %Fil.Ref{}}`, and `Fil.ls/2` turns the pairs
   into refs.
+
+  The control characters are `0x00` to `0x1F` and `0x7F`. A newline in a path would break storage that signs
+  newline-separated fields, such as Azure's SAS, so `Fil` refuses them on every adapter. An adapter lists names that
+  other programs stored with one as they are, and `Fil` leaves them out of `Fil.ls/2` and `Fil.wildcard/2`, because no
+  call could use them.
 
   Options that `File` has no equivalent for:
 

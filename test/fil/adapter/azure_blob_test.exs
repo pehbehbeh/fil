@@ -655,10 +655,9 @@ defmodule Fil.Adapter.AzureBlobTest do
     end
   end
 
-  # The string to sign separates its fields with newlines, so a newline in the blob name would move the fields after it.
   test "refuses to sign a path with a newline" do
     assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_upload(disk(), "a\n\nb.png")
-    assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_url(disk(), "a\n\nb.png")
+    assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_url(disk(), "a\n\nb.png", expires_in: 60)
   end
 
   defp disk(opts \\ []) do

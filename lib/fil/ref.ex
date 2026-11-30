@@ -50,8 +50,9 @@ defmodule Fil.Ref do
   @doc """
   Builds a ref.
 
-  The path is normalized when possible (see "Concepts" in `Fil`). A path that can't be normalized, such as one that
-  escapes the disk root, is kept as given. Using it later returns a `Fil.InvalidPathError` instead of raising here.
+  The path is normalized when possible (see "Concepts" in `Fil`). A path that can't be normalized, one that escapes
+  the disk root or contains a control character, is kept as given. Using it later returns a `Fil.InvalidPathError`
+  instead of raising here.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
       iex> Fil.Ref.new(disk, "./uploads//a.txt").path
@@ -75,8 +76,9 @@ defmodule Fil.Ref do
   @doc """
   Canonicalizes a ref for an operation.
 
-  Normalizes the path, rejects escapes with a `Fil.InvalidPathError` and drops `:stat`, so a listing snapshot is
-  never mistaken for the current state. Every public `Fil` function calls this before the adapter gets the path.
+  Normalizes the path, rejects escapes and control characters with a `Fil.InvalidPathError` and drops `:stat`, so a
+  listing snapshot is never mistaken for the current state. Every public `Fil` function calls this before the adapter
+  gets the path.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
       iex> {:ok, normalized} = Fil.Ref.normalize(%Fil.Ref{disk: disk, path: "a/../b.txt"})

@@ -147,8 +147,8 @@ defmodule Fil.Plugin.Thumbnails do
   The function returns `nil` for a path that gets no variants, and that has to include the variants' own paths, or the
   plugin makes variants of variants. `Fil.rm_rf/1` calls it with the directory and a `nil` format: a path it returns,
   such as `thumbnails/small/cats` in the default layout, is deleted with everything under it, and `nil` deletes nothing
-  more (variants next to their images go with the directory). A path outside the disk root, the root itself or the
-  image's own path raises `ArgumentError`.
+  more (variants next to their images go with the directory). A path outside the disk root, one with a control
+  character, the root itself or the image's own path raises `ArgumentError`.
 
   ## Deletes, copies and renames
 
@@ -226,7 +226,7 @@ defmodule Fil.Plugin.Thumbnails do
       #Fil.Ref<memory:thumbnails/square/cats/tom.jpg.webp>
 
   Raises `ArgumentError` when the plugin isn't attached to the disk, `name` isn't one of its variants, the path escapes
-  the disk root, or `:variant_path` gives the path no variant.
+  the disk root or contains a control character, or `:variant_path` gives the path no variant.
   """
   @spec variant(Fil.Ref.t(), atom()) :: Fil.Ref.t()
   def variant(%Fil.Ref{disk: disk, path: path}, name), do: variant(disk, path, name)
@@ -488,7 +488,7 @@ defmodule Fil.Plugin.Thumbnails do
       _invalid ->
         raise ArgumentError,
               ":variant_path returned #{inspect(result)} for #{inspect(path)} and #{inspect(name)}, expected nil or " <>
-                "a path inside the disk root, other than the root and the image's own path"
+                "a valid path inside the disk root, other than the root and the image's own path"
     end
   end
 

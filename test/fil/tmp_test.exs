@@ -123,7 +123,10 @@ defmodule Fil.TmpTest do
 
     assert_raise ArgumentError, ~r/from Fil.tmp/, fn -> Fil.Tmp.path(local, "a.txt") end
     assert_raise ArgumentError, ~r/from Fil.tmp/, fn -> Fil.Tmp.path(memory, "a.txt") end
-    assert_raise ArgumentError, ~r/not a valid path inside the temporary directory/, fn -> Fil.Tmp.path(escape) end
+
+    assert_raise ArgumentError, ~r/escapes the temporary directory or contains a control character/, fn ->
+      Fil.Tmp.path(escape)
+    end
   end
 
   test "names that aren't relative paths inside the directory raise before anything is created" do

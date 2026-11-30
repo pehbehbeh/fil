@@ -647,8 +647,11 @@ defmodule Fil.Op do
 
   defp to_result(:ok, op, _caller), do: {:ok, %Ref{disk: op.disk, path: op.path}}
 
+  # Names that other tools stored, such as one with a newline, can be paths `Fil` refuses. A ref to one would fail on
+  # every use, so the listing leaves it out.
   defp to_result({:ok, listed}, %__MODULE__{name: :ls, disk: disk}, _caller) when is_list(listed) do
-    {:ok, Enum.map(listed, fn {path, stat} -> %Ref{disk: disk, path: path, stat: stat} end)}
+    refs = for {path, stat} <- listed, valid_path?(path), do: %Ref{disk: disk, path: path, stat: stat}
+    {:ok, refs}
   end
 
   # Errors raised while the caller reads the stream get the same context as returned ones. A size the adapter found
@@ -681,6 +684,8 @@ defmodule Fil.Op do
           "#{inspect(Disk.adapter(op.disk))}.#{op.name} must return :ok, {:ok, value} or {:error, exception}, " <>
             "got: #{inspect(other)}"
   end
+
+  defp valid_path?(path), do: match?({:ok, _normalized}, Fil.Support.Path.normalize(path))
 
   defp put_context(error, %__MODULE__{disk: disk, name: name, path: path}) do
     Fil.Support.Error.put_context(error, op: name, path: path, disk: disk)

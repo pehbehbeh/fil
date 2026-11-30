@@ -88,6 +88,39 @@ defmodule Fil.Adapter.LocalTest do
     end
   end
 
+  describe "names with control characters, stored by other programs," do
+    setup %{disk: disk, tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "primary")
+      bad_dir = Path.join(root, "bad\ndir")
+      File.mkdir_p!(bad_dir)
+
+      root
+      |> Path.join("a\nb.txt")
+      |> File.write!("newline")
+
+      bad_dir
+      |> Path.join("c.txt")
+      |> File.write!("below")
+
+      assert {:ok, _} = Fil.write(disk, "ok/c.txt", "fine")
+      :ok
+    end
+
+    test "are left out of listings", %{disk: disk} do
+      assert {:ok, [ok]} = Fil.ls(disk)
+      assert ok.path == "ok"
+      assert {:ok, [c]} = Fil.ls(disk, ".", recursive: true)
+      assert c.path == "ok/c.txt"
+    end
+
+    test "are left out of wildcard results, which keep the other matches", %{disk: disk} do
+      assert {:ok, [c]} = Fil.wildcard(disk, "*/c.txt")
+      assert c.path == "ok/c.txt"
+      assert {:ok, [c]} = Fil.wildcard(disk, "**/*.txt")
+      assert c.path == "ok/c.txt"
+    end
+  end
+
   describe "writes" do
     test "leave no temporary files behind", %{disk: disk, tmp_dir: tmp_dir} do
       assert {:ok, _} = Fil.write(disk, "nested/a.txt", "content")

@@ -396,7 +396,10 @@ defmodule Fil.Plugin.ThumbnailsTest do
 
       assert_raise ArgumentError, ~r/unknown variant :large/, fn -> Thumbnails.variant(disk(), "a.jpg", :large) end
       assert_raise ArgumentError, ~r/unknown variant "small"/, fn -> Thumbnails.variant(disk(), "a.jpg", "small") end
-      assert_raise ArgumentError, ~r/escapes/, fn -> Thumbnails.variant(disk(), "../a.jpg", :small) end
+
+      assert_raise ArgumentError, ~r/escapes the disk root or contains a control character/, fn ->
+        Thumbnails.variant(disk(), "../a.jpg", :small)
+      end
     end
   end
 

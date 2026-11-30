@@ -26,8 +26,8 @@ defmodule Fil.Tmp do
 
   The name passed to `Fil.tmp/1` is used as it is, so tools, mail attachments and `Fil.Plugin.ContentType` see the real
   file name. It can have directories (`"pages/1.png"`), but it has to stay inside the directory: an absolute path, `""`,
-  `"."` or a name that escapes with `..` raises `ArgumentError`. Pass a name from user input, such as `upload.filename`,
-  through `Path.basename/1` first.
+  `"."`, a name that escapes with `..` or one with a control character raises `ArgumentError`. Pass a name from user
+  input, such as `upload.filename`, through `Path.basename/1` first.
 
   ## Cleanup
 
@@ -103,9 +103,14 @@ defmodule Fil.Tmp do
     root = root!(disk)
 
     case Fil.Support.Path.normalize(path) do
-      {:ok, "."} -> root
-      {:ok, normalized} -> Path.join(root, normalized)
-      {:error, :ebadpath} -> raise ArgumentError, "#{inspect(path)} is not a valid path inside the temporary directory"
+      {:ok, "."} ->
+        root
+
+      {:ok, normalized} ->
+        Path.join(root, normalized)
+
+      {:error, :ebadpath} ->
+        raise ArgumentError, "the path #{inspect(path)} escapes the temporary directory or contains a control character"
     end
   end
 

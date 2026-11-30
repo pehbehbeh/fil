@@ -1639,14 +1639,24 @@ defmodule Fil.AdapterCase do
       end
 
       test "rejects paths with control characters", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "here.txt", "content")
+
         for path <- ["a\nb.txt", "a\rb.txt", "a\tb.txt", "a\0b.txt", "a\x7Fb.txt"] do
           assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.write(disk, path, "nope")
           assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.read(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.stat(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.rm(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.rm_rf(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.ls(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.cp(disk, "here.txt", path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.rename(disk, "here.txt", path)
           assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_url(disk, path)
           assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_upload(disk, path)
+          refute Fil.exists?(disk, path)
         end
 
-        assert {:ok, []} = Fil.ls(disk, ".")
+        assert {:ok, [here]} = Fil.ls(disk, ".")
+        assert here.path == "here.txt"
       end
 
       test "normalizes paths before the adapter sees them", %{disk: disk} do

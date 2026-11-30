@@ -11,14 +11,13 @@ defmodule Fil.Support.Path do
   #   * a leading `"/"` is dropped: paths are always relative to the disk root
   #   * the disk root itself normalizes to `"."`
   #   * anything that would escape the root, or that contains a control character (C0 or DEL), is rejected with
-  #     `{:error, :ebadpath}`. Signatures such as Azure's SAS join their fields with newlines, so a control character
-  #     in a path could move the fields after it
+  #     `{:error, :ebadpath}`
 
   @root "."
   @control_chars for char <- Enum.concat(0..31, [127]), do: <<char>>
 
   @doc ~S"""
-  Normalizes `path`, rejecting escapes.
+  Normalizes `path`, rejecting escapes and control characters.
 
   Repeated separators and `.` segments disappear, and `..` is resolved against the segment before it:
 
