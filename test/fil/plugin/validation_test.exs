@@ -191,7 +191,7 @@ defmodule Fil.Plugin.ValidationTest do
       assert reason(Fil.write(wildcard, "a.txt", "<html>")) == {:content_type, "text/html"}
       assert reason(Fil.write(wildcard, "a.js", "fetch('/x')")) == {:content_type, "text/javascript"}
 
-      for type <- ["text/x-javascript", "text/jscript", "text/javascript1.5"] do
+      for type <- ["text/x-javascript", "text/jscript", "text/javascript1.5", "text/xsl"] do
         assert reason(Fil.write(wildcard, "a.txt", "x", content_type: type)) == {:content_type, type}
       end
 
