@@ -950,6 +950,10 @@ defmodule Fil do
   destination, the source stays where it was, and the error is the delete's, with `op: :rename` and the source's path
   and disk.
 
+  A move between two disks of the same storage (`Fil.Disk.same_storage?/2`) onto the same path leaves the file where it
+  is. Disks whose roots overlap, such as Local disks at `/data` and `/data/avatars`, aren't the same storage, so a move
+  from one to the other that names the same file twice deletes it.
+
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> Fil.write!(disk, "draft.txt", "World")
       iex> {:ok, final} = Fil.rename(disk, "draft.txt", "final.txt")
@@ -1633,9 +1637,15 @@ defmodule Fil do
   defp cross_disk(:rename, src, dest, opts) do
     with :ok <- check_writable(src),
          {:ok, dest_ref} <- cross_disk(:cp, src, dest, opts),
-         {:ok, _} <- rm(src) do
+         {:ok, _} <- rm_source(src, dest) do
       {:ok, dest_ref}
     end
+  end
+
+  # Disks that differ only in plugins or credentials are the same storage, so a move between them onto the same path
+  # copied the file onto itself, and removing the source would remove the copy.
+  defp rm_source(src, dest) do
+    if src.path == dest.path and Disk.same_storage?(src.disk, dest.disk), do: {:ok, src}, else: rm(src)
   end
 
   # The delete of a read-only source would fail after the copy and leave the copy behind, so the move fails first.

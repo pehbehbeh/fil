@@ -1234,14 +1234,14 @@ defmodule Fil.AdapterCase do
         assert Fil.read(disk, "b.txt", verify_checksum: true) == {:ok, "hello"}
       end
 
-      test "a copy or a move onto itself leaves the file as it is", %{disk: disk} do
-        assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+      test "a copy or a move onto itself leaves the file as it is, also from another disk of the same storage",
+           %{disk: disk} do
+        assert {:ok, source} = Fil.write(disk, "a.txt", "a")
+        attached = Fil.attach(disk, :noop, fn op, next, _opts -> next.(op) end)
 
-        for copy_or_move <- [&Fil.cp/4, &Fil.rename/4] do
-          assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(disk, "a.txt", "a.txt", [])
-
-          assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} =
-                   copy_or_move.(disk, "a.txt", "a.txt", if_exists: :error)
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3], dest <- [source, Fil.ref(attached, "a.txt")] do
+          assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(source, dest, [])
+          assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} = copy_or_move.(source, dest, if_exists: :error)
 
           assert Fil.read(disk, "a.txt") == {:ok, "a"}
         end
