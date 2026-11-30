@@ -668,6 +668,27 @@ defmodule Fil.AdapterCase do
         assert kept.path == "kept.txt"
       end
 
+      test "a plugin that rejects an empty stream of size 0 at its end writes nothing", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "kept.txt", "original")
+
+        rejecting =
+          Fil.attach(disk, :reject, fn op, next, _opts ->
+            op
+            |> Fil.Op.scan_content(0, fn _chunk, count -> count + 1 end, fn _count ->
+              raise %Fil.InvalidContentError{reason: :empty}
+            end)
+            |> next.()
+          end)
+
+        for path <- ["kept.txt", "new.txt"] do
+          assert {:error, %Fil.InvalidContentError{op: :write, path: ^path, reason: :empty}} =
+                   Fil.write(rejecting, path, Stream.map([], & &1), size: 0)
+        end
+
+        assert Fil.read(disk, "kept.txt") == {:ok, "original"}
+        refute Fil.exists?(disk, "new.txt")
+      end
+
       test "scanning content keeps it, its chunks and its size", %{disk: disk} do
         test = self()
         content = :crypto.strong_rand_bytes(50_000)

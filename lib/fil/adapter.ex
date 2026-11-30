@@ -143,7 +143,9 @@ defmodule Fil.Adapter do
   `content` is iodata, or a stream of non-empty binaries. `Fil` checks a stream against the `:size` option while the
   adapter reads it, when the caller gave one or `Fil.write/4` found one. If the stream raises, at any point and also
   after its last chunk, the adapter lets the error propagate and writes nothing: the destination keeps what it had
-  before. That's how a plugin refuses content while it's written (`Fil.Op.scan_content/4`).
+  before. That's how a plugin refuses content while it's written (`Fil.Op.scan_content/4`). A stream with `size: 0`
+  is read to its end before the adapter is called, which gets `""` instead, so a plugin that refuses empty content
+  leaves the destination as it was.
   """
   @callback write(state(), path(), iodata() | Enumerable.t(), opts()) :: :ok | error()
 

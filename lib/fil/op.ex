@@ -631,12 +631,25 @@ defmodule Fil.Op do
   defp call_adapter(%__MODULE__{name: name} = op, module, state), do: apply(module, name, [state, op.path, op.options])
 
   defp adapter_content(content, size) do
-    if Content.iodata?(content) do
-      content
-    else
-      content
-      |> Content.sized(size)
-      |> read_content()
+    cond do
+      Content.iodata?(content) ->
+        content
+
+      # `Content.sized/2` holds back the last chunk until the scans have ended, and an empty stream has none. A request
+      # with `content-length: 0` is complete once its headers are sent, so the storage would store it before a scan
+      # refuses it. The stream is read to its end here instead.
+      size == 0 ->
+        content
+        |> Content.sized(0)
+        |> read_content()
+        |> Stream.run()
+
+        ""
+
+      true ->
+        content
+        |> Content.sized(size)
+        |> read_content()
     end
   end
 
