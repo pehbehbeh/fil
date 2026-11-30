@@ -32,7 +32,18 @@ defmodule Fil.Support.Timestamps do
     |> Calendar.strftime("%a, %d %b %Y %H:%M:%S GMT")
   end
 
-  @doc ~S'Parses `"Wed, 21 Oct 2015 07:28:00 GMT"`; anything else is `nil`.'
+  @doc """
+  Parses an HTTP date as storages send it in headers and listings; anything else is `nil`. It takes a day with one digit
+  and any zone name, unlike `Fil.Support.Conditional.parse_http_date/1`.
+
+      iex> Fil.Support.Timestamps.parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT")
+      ~U[2015-10-21 07:28:00Z]
+      iex> Fil.Support.Timestamps.parse_http_date("Wed, 1 Oct 2015 07:28:00 UTC")
+      ~U[2015-10-01 07:28:00Z]
+      iex> Fil.Support.Timestamps.parse_http_date("yesterday")
+      nil
+
+  """
   @spec parse_http_date(String.t() | nil) :: DateTime.t() | nil
   def parse_http_date(nil), do: nil
 

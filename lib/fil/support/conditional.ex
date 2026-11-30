@@ -6,15 +6,7 @@ defmodule Fil.Support.Conditional do
   # values, so they don't need Plug.
 
   alias Fil.Stat
-
-  @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
-          |> Enum.with_index(1)
-          |> Map.new(fn {name, number} ->
-            {name,
-             number
-             |> Integer.to_string()
-             |> String.pad_leading(2, "0")}
-          end)
+  alias Fil.Support.Timestamps
 
   @doc "The `ETag` header value of a file, or `nil` if the storage gave none."
   @spec etag(Stat.t()) :: String.t() | nil
@@ -24,7 +16,7 @@ defmodule Fil.Support.Conditional do
   @doc "The `Last-Modified` header value of a file, or `nil` if the storage gave no time."
   @spec last_modified(Stat.t()) :: String.t() | nil
   def last_modified(%Stat{mtime: nil}), do: nil
-  def last_modified(%Stat{mtime: mtime}), do: Fil.Support.Timestamps.format_http_date(mtime)
+  def last_modified(%Stat{mtime: mtime}), do: Timestamps.format_http_date(mtime)
 
   @doc """
   Whether a `GET` or `HEAD` gets a `304`: `If-None-Match` lists the file's etag (compared weakly) or is `*`, or, without
@@ -145,14 +137,27 @@ defmodule Fil.Support.Conditional do
   @doc """
   Parses an HTTP date in the format every sender has to use (IMF-fixdate). A date in one of the obsolete formats is an
   `:error`, which means no `304` and the whole file for `If-Range`: the safe side.
+
+      iex> Fil.Support.Conditional.parse_http_date(" Sun, 06 Nov 1994 08:49:37 GMT ")
+      {:ok, ~U[1994-11-06 08:49:37Z]}
+      iex> Fil.Support.Conditional.parse_http_date("Sun, 6 Nov 1994 08:49:37 GMT")
+      :error
+      iex> Fil.Support.Conditional.parse_http_date("Sun, 06 Nov 1994 08:49:37 UTC")
+      :error
+      iex> Fil.Support.Conditional.parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT")
+      :error
+      iex> Fil.Support.Conditional.parse_http_date("Sun Nov  6 08:49:37 1994")
+      :error
+      iex> Fil.Support.Conditional.parse_http_date("Sun, 31 Feb 1994 08:49:37 GMT")
+      :error
+
   """
   @spec parse_http_date(String.t()) :: {:ok, DateTime.t()} | :error
   def parse_http_date(value) do
-    pattern = ~r/\A[A-Z][a-z]{2}, (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}:\d{2}:\d{2}) GMT\z/
+    value = String.trim(value)
 
-    with [day, month, year, time] <- Regex.run(pattern, String.trim(value), capture: :all_but_first),
-         {:ok, month} <- Map.fetch(@months, month),
-         {:ok, datetime, 0} <- DateTime.from_iso8601("#{year}-#{month}-#{day}T#{time}Z") do
+    with true <- value =~ ~r/\A[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT\z/,
+         %DateTime{} = datetime <- Timestamps.parse_http_date(value) do
       {:ok, datetime}
     else
       _invalid -> :error
