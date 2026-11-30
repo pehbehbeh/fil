@@ -89,11 +89,11 @@ defmodule Fil.Adapter.LocalTest do
 
     test "lets every path through when the root is /", %{disk: disk, tmp_dir: tmp_dir} do
       assert {:ok, _} = Fil.write(disk, "a.txt", "content")
-      root = Fil.disk(adapter: Local, root: "/")
+      slash_disk = Fil.disk(adapter: Local, root: "/")
       path = String.trim_leading(tmp_dir, "/") <> "/primary/a.txt"
 
-      assert Fil.read(root, path) == {:ok, "content"}
-      assert {:ok, %Fil.Stat{type: :directory}} = Fil.stat(root, ".")
+      assert Fil.read(slash_disk, path) == {:ok, "content"}
+      assert {:ok, %Fil.Stat{type: :directory}} = Fil.stat(slash_disk, ".")
     end
   end
 
