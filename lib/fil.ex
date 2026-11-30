@@ -14,7 +14,7 @@ defmodule Fil do
   alias Fil.Support.Checksum
   alias Fil.Support.Content
   alias Fil.Support.Sized
-  alias Fil.Support.Telemetry
+  alias Fil.Support.Transfer
 
   @typedoc """
   An error from an adapter or from `Fil` itself. Each struct stands for what the caller can do about it, and means the
@@ -907,6 +907,11 @@ defmodule Fil do
   A source that changes size while it's copied fails the copy with a `Fil.ConflictError`. The destination may be a
   ref, or a bare path on the source's disk.
 
+  A copy or a move onto its own path leaves the file where it is, also between two disks of the same storage
+  (`Fil.Disk.same_storage?/2`), and returns the destination ref. It still fails with a `Fil.NotFoundError` when the
+  file is missing or a directory, with a `Fil.AlreadyExistsError` when the call is exclusive (`if_exists: :error`),
+  and with a `Fil.AccessDeniedError` on a read-only disk.
+
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> other = Fil.disk(adapter: Fil.Adapter.Memory, root: "other")
       iex> Fil.write!(disk, "hello.txt", "World")
@@ -950,9 +955,9 @@ defmodule Fil do
   destination, the source stays where it was, and the error is the delete's, with `op: :rename` and the source's path
   and disk.
 
-  A move onto its own path follows the [contract](`Fil.Adapter`), also between two disks of the same storage. Disks
-  whose roots overlap, such as Local disks at `/data` and `/data/avatars`, aren't the same storage, so a move from one
-  to the other that names the same file twice deletes it.
+  A move onto its own path leaves the file where it is, as described in `cp/2`. Disks whose roots overlap, such as
+  Local disks at `/data` and `/data/avatars`, aren't the same storage, so a move from one to the other that names the
+  same file twice deletes it.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> Fil.write!(disk, "draft.txt", "World")
@@ -1595,82 +1600,12 @@ defmodule Fil do
     end
   end
 
-  defp transfer(%Ref{} = src, dest, opts, name) do
-    dest = dest_ref(dest, src)
-    rejection = {%Op{disk: src.disk, name: name, path: src.path, dest: dest.path}, %{dest_disk: dest.disk}}
-
-    with {:ok, src_ref} <- resolve(src, name, rejection),
-         {:ok, dest_ref} <- resolve(dest, name, rejection) do
-      transfer_resolved(src_ref, dest_ref, opts, name)
-    end
-  end
-
+  defp transfer(%Ref{} = src, dest, opts, name), do: Transfer.run(name, src, dest_ref(dest, src), opts)
   defp transfer(other, _dest, _opts, _name), do: not_a_ref!(other)
 
-  defp transfer_resolved(%Ref{disk: disk} = src, %Ref{disk: disk} = dest, opts, name),
-    do: run(src, name, opts, dest: dest.path)
+  defp resolve(%Ref{} = ref, name), do: Op.resolve(ref, %Op{disk: ref.disk, name: name, path: ref.path})
 
-  # Disks that differ only in plugins or credentials are the same storage. Copied across disks, the file would be
-  # streamed onto itself (losing its content type) and, for a move, then deleted.
-  defp transfer_resolved(src, dest, opts, name) do
-    if src.path == dest.path and Disk.same_storage?(src.disk, dest.disk) do
-      with {:ok, _ref} <- run(src, name, opts, dest: src.path), do: {:ok, dest}
-    else
-      across_disks(src, dest, opts, name)
-    end
-  end
-
-  # A copy across disks is an operation of its own for `Fil.Telemetry`, with the read, the write and the delete nested
-  # in it.
-  defp across_disks(src, dest, opts, name) do
-    op = %Op{disk: src.disk, name: name, path: src.path, dest: dest.path}
-
-    Telemetry.span(op, [metadata: %{dest_disk: dest.disk}], fn _op, _metadata ->
-      name
-      |> cross_disk(src, dest, opts)
-      |> name_op(name)
-    end)
-  end
-
-  # A copy across disks runs as a read, a write and a delete, but the error reports the call the caller made.
-  defp name_op({:error, %{op: _} = error}, name), do: {:error, %{error | op: name}}
-  defp name_op(result, _name), do: result
-
-  # The write sends the stream with the size the source's adapter found, if it did (see `check_content!/2`). An error
-  # the source raises while it's streamed, or a source that changes size meanwhile, comes back from the write with the
-  # source's context.
-  defp cross_disk(:cp, src, dest, opts) do
-    with {:ok, content} <- stream(src), do: write(dest, content, opts)
-  end
-
-  defp cross_disk(:rename, src, dest, opts) do
-    with :ok <- check_writable(src),
-         {:ok, dest_ref} <- cross_disk(:cp, src, dest, opts),
-         {:ok, _} <- rm(src) do
-      {:ok, dest_ref}
-    end
-  end
-
-  # The delete of a read-only source would fail after the copy and leave the copy behind, so the move fails first.
-  defp check_writable(%Ref{disk: disk, path: path}) do
-    if Disk.read_only?(disk) do
-      {:error, %Fil.AccessDeniedError{path: path, disk: disk, reason: :read_only}}
-    else
-      :ok
-    end
-  end
-
-  defp resolve(%Ref{} = ref, name), do: resolve(ref, name, {%Op{disk: ref.disk, name: name, path: ref.path}, %{}})
   defp resolve(other, _name), do: not_a_ref!(other)
-
-  # A path that escapes the disk root never reaches `Fil.Op.run/1`, but it's still an operation that failed, so it emits
-  # the events of one, described by `rejection`: the op and extra metadata.
-  defp resolve(ref, name, {op, extra}) do
-    case Ref.normalize(ref) do
-      {:ok, ref} -> {:ok, ref}
-      {:error, error} -> Telemetry.span(op, [metadata: extra], fn _op, _metadata -> {:error, %{error | op: name}} end)
-    end
-  end
 
   defp dest_ref(path, %Ref{disk: disk}) when is_binary(path), do: Ref.new(disk, path)
   defp dest_ref(%Ref{} = ref, _src), do: ref

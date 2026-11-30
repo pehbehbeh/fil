@@ -169,14 +169,12 @@ defmodule Fil.Adapter.S3 do
     * With `if_exists: :error`, sends `If-None-Match: *`. AWS checks it on copies since October 2025, and RustFS 1.0.0
       does too.
     * Copying a directory returns a `Fil.NotFoundError`.
-    * A copy onto itself uses HeadObject instead, because S3 refuses to copy an object onto itself.
     * A copy of a file uploaded in parts gets a new checksum of the whole file, and doesn't keep the one of the parts.
 
   ### `Fil.rename/4`
 
     * Uses CopyObject, then DeleteObject.
     * A copy that fails (with `if_exists: :error` too) fails before the source is deleted.
-    * A move onto itself uses HeadObject only, like the copy.
     * The DeleteObject removes whatever is at the source by then, so a write that replaces the source between the two
       requests is lost.
 
@@ -287,7 +285,6 @@ defmodule Fil.Adapter.S3 do
   | a stream without a size that needs more than 10,000 parts | `Fil.InvalidContentError`, `reason: :too_many_parts` |
   | `PreconditionFailed`, `ConditionalRequestConflict` | `Fil.AlreadyExistsError` |
   | `BucketAlreadyExists`: the name belongs to another AWS account | `Fil.AlreadyExistsError` |
-  | an exclusive copy or move onto itself | `Fil.AlreadyExistsError`, `reason: :eexist` |
   | `412`, or a `409` without a code | `Fil.AlreadyExistsError` |
   | `NoSuchUpload`: an upload in parts was aborted from outside, by a lifecycle rule, say | `Fil.ConflictError` |
   | `BadDigest` | `Fil.ChecksumMismatchError` |
@@ -694,14 +691,7 @@ defmodule Fil.Adapter.S3 do
   @impl Fil.Adapter
   def ls(state, path, opts), do: ObjectStore.ls(state, &list_page(state, &1, &2, &3, &4), path, opts)
 
-  # S3 refuses to copy an object onto itself.
   @impl Fil.Adapter
-  def cp(state, path, path, opts) do
-    with {:ok, _stat} <- object_stat(state, path, :regular, nil) do
-      if opts[:if_exists] == :error, do: {:error, %Fil.AlreadyExistsError{reason: :eexist}}, else: :ok
-    end
-  end
-
   def cp(state, src, dest, opts) do
     headers = ObjectStore.put_if_exists([{"x-amz-copy-source", Client.copy_source(state, src)}], opts)
 
@@ -729,8 +719,6 @@ defmodule Fil.Adapter.S3 do
   end
 
   @impl Fil.Adapter
-  def rename(state, path, path, opts), do: cp(state, path, path, opts)
-
   def rename(state, src, dest, opts) do
     with :ok <- cp(state, src, dest, opts), do: rm(state, src, opts)
   end

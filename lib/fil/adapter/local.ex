@@ -78,12 +78,11 @@ defmodule Fil.Adapter.Local do
     * With `if_exists: :error`, copies to a temporary `.fil-` file instead and hard-links it to the destination, like a
       write.
     * A copy that fails removes the directories it created, like a write.
-    * Copying a directory returns a `Fil.InvalidPathError`.
-    * A copy onto itself leaves the file as it is. With `if_exists: :error`, it returns a `Fil.AlreadyExistsError`.
+    * Copying a directory to another path returns a `Fil.InvalidPathError`.
 
   ### `Fil.rename/4`
 
-    * Uses `File.rename/2`, which moves directories too.
+    * Uses `File.rename/2`, which moves directories too, but not onto their own path (see `Fil.cp/2`).
     * A move that fails removes the directories it created, like a write.
     * With `if_exists: :error`, hard-links the file to the destination, then removes the source. Where the link fails
       with `:eperm` or `:enotsup` (a filesystem without hard links, or on Linux a file of another user with
@@ -94,7 +93,6 @@ defmodule Fil.Adapter.Local do
       removal of the source is lost.
     * With `if_exists: :error`, a directory is still moved with `File.rename/2`, which replaces an empty directory. A
       file or a directory with files in it returns a `Fil.AlreadyExistsError`.
-    * A move onto itself leaves the file as it is. With `if_exists: :error`, it returns a `Fil.AlreadyExistsError`.
 
   ### `Fil.rm_rf/3`
 

@@ -22,6 +22,7 @@ defmodule Fil.Op do
 
   alias Fil.Disk
   alias Fil.Ref
+  alias Fil.Stat
   alias Fil.Support.ByteRange
   alias Fil.Support.Content
   alias Fil.Support.Sized
@@ -458,6 +459,29 @@ defmodule Fil.Op do
   @spec run(t(), non_neg_integer() | nil) :: {:ok, term()} | {:error, Exception.t()}
   def run(%__MODULE__{} = caller, size \\ nil), do: Telemetry.span(caller, [size: size], &run_plugins/2)
 
+  @doc false
+  # For an operation made of others (a copy across disks, whose read, write and delete run their own plugins) or one
+  # refused before the plugins. An error reports the call the caller made, not the step that failed.
+  @spec span(t(), map(), (-> {:ok, term()} | {:error, Exception.t()})) :: {:ok, term()} | {:error, Exception.t()}
+  def span(%__MODULE__{name: name} = op, metadata \\ %{}, fun) do
+    Telemetry.span(op, [metadata: metadata], fn _op, _metadata ->
+      case fun.() do
+        {:error, %{op: _} = error} -> {:error, %{error | op: name}}
+        result -> result
+      end
+    end)
+  end
+
+  @doc false
+  # A path that leaves the disk root never reaches the plugins, but it's still an operation that failed, as `caller`.
+  @spec resolve(Ref.t(), t(), map()) :: {:ok, Ref.t()} | {:error, Exception.t()}
+  def resolve(%Ref{} = ref, %__MODULE__{} = caller, metadata \\ %{}) do
+    case Ref.normalize(ref) do
+      {:ok, ref} -> {:ok, ref}
+      {:error, error} -> span(caller, metadata, fn -> {:error, error} end)
+    end
+  end
+
   defp run_plugins(%__MODULE__{disk: %Disk{plugins: plugins}} = caller, telemetry) do
     chain =
       plugins
@@ -615,6 +639,18 @@ defmodule Fil.Op do
     end
   end
 
+  # A copy or a move onto its own path leaves the file where it is (see `Fil.cp/2`), so adapters only ever get two
+  # different paths. A read-only disk refuses it like any other copy or move.
+  defp call_adapter(%__MODULE__{name: name, path: path, dest: path} = op, module, state) when name in [:cp, :rename] do
+    if Disk.read_only?(op.disk) do
+      {:error, %Fil.AccessDeniedError{reason: :read_only}}
+    else
+      state
+      |> module.stat(path, [])
+      |> onto_itself(op.options[:if_exists])
+    end
+  end
+
   defp call_adapter(%__MODULE__{name: name} = op, module, state) when name in [:cp, :rename] do
     apply(module, name, [state, op.path, op.dest, op.options])
   end
@@ -630,6 +666,11 @@ defmodule Fil.Op do
 
   # read, stat, ls, rm and rm_rf all take (state, path, opts).
   defp call_adapter(%__MODULE__{name: name} = op, module, state), do: apply(module, name, [state, op.path, op.options])
+
+  defp onto_itself({:ok, %Stat{type: :regular}}, :error), do: {:error, %Fil.AlreadyExistsError{reason: :eexist}}
+  defp onto_itself({:ok, %Stat{type: :regular}}, _if_exists), do: :ok
+  defp onto_itself({:ok, %Stat{}}, _if_exists), do: {:error, %Fil.NotFoundError{reason: :eisdir}}
+  defp onto_itself(error, _if_exists), do: error
 
   defp adapter_content(content, size) do
     cond do

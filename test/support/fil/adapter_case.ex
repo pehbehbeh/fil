@@ -1263,7 +1263,7 @@ defmodule Fil.AdapterCase do
            %{disk: disk} do
         assert {:ok, source} = Fil.write(disk, "a.txt", "a", content_type: "text/markdown")
         assert {:ok, %Fil.Stat{content_type: content_type}} = Fil.stat(source)
-        attached = Fil.attach(disk, :noop, fn op, next, _opts -> next.(op) end)
+        attached = Fil.PluginHelper.same_storage(disk)
 
         for copy_or_move <- [&Fil.cp/3, &Fil.rename/3], dest <- [source, Fil.ref(attached, "a.txt")] do
           assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(source, dest, [])
@@ -1273,6 +1273,22 @@ defmodule Fil.AdapterCase do
           # A copy through a stream would have written the file again, without its content type.
           assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(source)
         end
+      end
+
+      test "a copy or a move of a missing file or a directory onto itself is not found", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "dir/a.txt", "a")
+        attached = Fil.PluginHelper.same_storage(disk)
+
+        for path <- ["nope.txt", "dir"],
+            copy_or_move <- [&Fil.cp/3, &Fil.rename/3],
+            dest <- [Fil.ref(disk, path), Fil.ref(attached, path)],
+            if_exists <- [:overwrite, :error] do
+          src = Fil.ref(disk, path)
+          assert {:error, %Fil.NotFoundError{path: ^path}} = copy_or_move.(src, dest, if_exists: if_exists)
+        end
+
+        refute Fil.exists?(disk, "nope.txt")
+        assert Fil.read(disk, "dir/a.txt") == {:ok, "a"}
       end
 
       test "an error across disks names the call", %{disk: disk, other_disk: other_disk} do
@@ -1781,7 +1797,7 @@ defmodule Fil.AdapterCase do
 
       test "a disk is the same storage when built again or with other plugins, and not as another disk", context do
         %{disk: disk, other_disk: other_disk} = context
-        attached = Fil.attach(disk, :noop, fn op, next, _opts -> next.(op) end)
+        attached = Fil.PluginHelper.same_storage(disk)
 
         assert Fil.Disk.same_storage?(disk, fil_disk(context))
         assert Fil.Disk.same_storage?(disk, attached)

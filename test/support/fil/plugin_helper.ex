@@ -1,7 +1,12 @@
 defmodule Fil.PluginHelper do
   @moduledoc false
 
-  # Plugins that change the size of what a disk delivers, for the tests of code that reads `stat.size`.
+  # Plugins for tests: one that changes nothing, and ones that change the size of what a disk delivers, for the tests
+  # of code that reads `stat.size`.
+
+  @doc "`disk` with a plugin that changes nothing: another disk of the same storage (`Fil.Disk.same_storage?/2`)."
+  @spec same_storage(Fil.Disk.t()) :: Fil.Disk.t()
+  def same_storage(disk), do: Fil.attach(disk, :noop, fn op, next, _opts -> next.(op) end)
 
   @doc """
   `disk`, with reads that return every byte twice, and stats whose size `stat_size` maps (see `sized_stats/2`). Pass

@@ -80,10 +80,12 @@ The Hex package is `fil`.
   Building functions (`Fil.disk/1`, `Fil.ref/2`, `Fil.tmp/0,1`) return the value itself and raise: `Fil.tmp/0,1`
   raises the mapped error struct when it can't create its directory, as `System.tmp_dir!/0` raises without one.
 - **Telemetry:** `Fil.Op.run/1` wraps every operation in an `[:fil, :op]` span (`Fil.Support.Telemetry`), so a new
-  operation emits events without code of its own. Each enumeration of a stream from `Fil.stream/3` is a
-  `[:fil, :stream]` span, emitted where `Fil.Support.Content.put_context/3` already wraps the stream. The event
-  reference is the `Fil.Telemetry` moduledoc and nowhere else. Metadata never holds content, results or options.
-  Adding a metadata key is fine, removing one breaks handlers. Events must never change what a call returns.
+  operation emits events without code of its own. An operation made of others (a copy across disks) or refused before
+  the plugins (a path outside the root) gets its span from `Fil.Op.span/3`, so nothing else calls the telemetry. Each
+  enumeration of a stream from `Fil.stream/3` is a `[:fil, :stream]` span, emitted where
+  `Fil.Support.Content.put_context/3` already wraps the stream. The event reference is the `Fil.Telemetry` moduledoc
+  and nowhere else. Metadata never holds content, results or options. Adding a metadata key is fine, removing one
+  breaks handlers. Events must never change what a call returns.
 - **Options:** every options list is validated with NimbleOptions. Schemas have `:doc` strings, and the docs are
   generated from them (`NimbleOptions.docs/1`). No ad-hoc validation with `Keyword.get`.
 - **Line length:** 120 columns everywhere, prose included: `@moduledoc`, `@doc`, option `doc:` strings and `#`
