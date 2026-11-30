@@ -19,7 +19,7 @@ defmodule Fil.Adapter.Zip.Entry do
   import Bitwise
 
   @enforce_keys [:path, :type]
-  defstruct [:path, :type, :flags, :method, :crc, :compressed_size, :size, :offset, :mtime, :local_guess, :cd_offset]
+  defstruct [:path, :type, :flags, :method, :crc, :compressed_size, :size, :offset, :mtime, :local_guess, :next_offset]
 
   @type t :: %__MODULE__{
           path: String.t(),
@@ -32,7 +32,7 @@ defmodule Fil.Adapter.Zip.Entry do
           offset: non_neg_integer(),
           mtime: DateTime.t() | nil,
           local_guess: non_neg_integer(),
-          cd_offset: non_neg_integer()
+          next_offset: non_neg_integer()
         }
 
   @local_header_size 30
@@ -187,16 +187,14 @@ defmodule Fil.Adapter.Zip.Entry do
     with {:ok, bytes} <- Archive.read(archive, entry.offset, guess + skip + count),
          {:ok, fields} <- local_fields(bytes),
          header = @local_header_size + fields,
-         :ok <- check_end(entry, header) do
+         :ok <- check_before_next(entry, header) do
       content_after(archive, bytes, {entry.offset, header}, skip, count)
     end
   end
 
-  # The central directory only bounds the entry by its own name length, and a part of a stored entry has no CRC-32, so
-  # longer local fields would read the central directory or past the archive's end. shortcut: the bound is the central
-  # directory, not the next entry, so fields a few bytes too long still read the next entry's bytes of the same archive.
-  defp check_end(entry, header) do
-    if entry.offset + header + entry.compressed_size <= entry.cd_offset,
+  # `:next_offset` is where the next local header or the central directory starts (see `CentralDirectory`).
+  defp check_before_next(entry, header) do
+    if entry.offset + header + entry.compressed_size <= entry.next_offset,
       do: :ok,
       else: {:error, bad_entry(:local_header)}
   end
