@@ -787,8 +787,6 @@ defmodule Fil.Adapter.Local do
     end
   end
 
-  # `File.rm_rf/1` removes a symlink, not what it points to, so a link counts like it's listed: as a file when it points
-  # to one.
   defp count_files(full) do
     case File.lstat(full) do
       {:ok, %File.Stat{type: :directory}} ->
