@@ -600,7 +600,8 @@ defmodule Fil.Op do
 
   defp call_adapter(%__MODULE__{disk: %Disk{adapter: {module, state}}} = op), do: call_adapter(op, module, state)
 
-  # A stream reaches the adapter as non-empty binaries, checked against its `:size`, if it has one.
+  # A stream reaches the adapter as non-empty binaries, checked against its `:size`, if it has one, or as `""` when its
+  # `:size` is 0.
   defp call_adapter(%__MODULE__{name: :write, content: content} = op, module, state) do
     module.write(state, op.path, adapter_content(content, op.options[:size]), op.options)
   end
@@ -631,12 +632,25 @@ defmodule Fil.Op do
   defp call_adapter(%__MODULE__{name: name} = op, module, state), do: apply(module, name, [state, op.path, op.options])
 
   defp adapter_content(content, size) do
-    if Content.iodata?(content) do
-      content
-    else
-      content
-      |> Content.sized(size)
-      |> read_content()
+    cond do
+      Content.iodata?(content) ->
+        content
+
+      # `Content.sized/2` holds back the last chunk until the scans have ended, and an empty stream has none. A request
+      # with `content-length: 0` is complete once its headers are sent, so the storage would store it before a scan
+      # refuses it. The stream is read to its end here instead.
+      size == 0 ->
+        content
+        |> Content.sized(0)
+        |> read_content()
+        |> Stream.run()
+
+        ""
+
+      true ->
+        content
+        |> Content.sized(size)
+        |> read_content()
     end
   end
 
