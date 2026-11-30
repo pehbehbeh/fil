@@ -9,7 +9,8 @@ defmodule Fil.Support.XML do
   # parser reports names as charlists, so no atoms are created from what the server sent. Documents with a DTD are
   # rejected before parsing: object stores never send one, and without it there are no entities to expand. The search
   # for it runs on the raw bytes, so only UTF-8 without NUL bytes gets through: the parser also decodes UTF-16 (with or
-  # without a byte order mark), whose `<!DOCTYPE` the search wouldn't see.
+  # without a byte order mark), whose `<!DOCTYPE` the search wouldn't see. UTF-16 of ASCII text is valid UTF-8 apart
+  # from its NUL bytes, so both checks are needed.
 
   @type element :: {String.t(), [{String.t(), String.t()}], [element() | String.t()]}
 
