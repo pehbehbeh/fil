@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/pehbehbeh/fil/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* `c:Fil.Adapter.signed_url/3` and plugins that handle the `:signed_url` operation get `:signed_at` and `:expires_at` (both `DateTime`) in the options instead of `:expires_in`. Adapters sign with those values instead of reading the clock.
+
+### Features
+
+* create Azure containers and S3 buckets for local setups ([#88](https://github.com/pehbehbeh/fil/issues/88)) ([3a6340e](https://github.com/pehbehbeh/fil/commit/3a6340e30e5a79c8574b91b0ce46fbbed1c43ad7))
+* let Fil.signed_url/3 take the signing time ([#89](https://github.com/pehbehbeh/fil/issues/89)) ([05dcbc6](https://github.com/pehbehbeh/fil/commit/05dcbc6d5f2507e548e0f43b602b4ed4df2e7171))
+
+
+### Bug Fixes
+
+* refuse a move off a read-only disk before anything is copied ([#90](https://github.com/pehbehbeh/fil/issues/90)) ([fcf8b50](https://github.com/pehbehbeh/fil/commit/fcf8b502c8926b4ce71abea7f52fdeafc151b5c5))
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
