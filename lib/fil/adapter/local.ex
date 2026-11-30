@@ -33,6 +33,8 @@ defmodule Fil.Adapter.Local do
 
     * Uses `File.read/1`, or `:file.pread/3` to read only the part that `offset:` and `length:` ask for.
     * Reading a directory returns a `Fil.InvalidPathError`.
+    * Reading a FIFO waits until another process opens it for writing, although `Fil.stat/3` doesn't find it.
+      `Fil.stream/3` waits the same way.
     * Ignores `verify_checksum: true`, because the filesystem stores no checksums.
 
   ### `Fil.stream/3`
@@ -393,8 +395,7 @@ defmodule Fil.Adapter.Local do
     end
   end
 
-  # `Fil.Stat` knows only files and directories, and listings leave the rest out, so a FIFO, a socket or a device is
-  # missing to `stat` too.
+  # `Fil.Stat` knows only files and directories, so `stat` and listings treat a FIFO, a socket or a device as missing.
   defp file_or_directory(%File.Stat{type: type} = stat) when type in [:regular, :directory], do: {:ok, stat}
   defp file_or_directory(_stat), do: {:error, :enoent}
 
@@ -809,12 +810,11 @@ defmodule Fil.Adapter.Local do
   defp subtree(full, path), do: if(symlink?(full), do: [], else: walk(full, path))
 
   defp listing(full, path) do
-    case File.stat(full, time: :posix) do
-      {:ok, %File.Stat{type: type} = stat} when type in [:regular, :directory] ->
-        {:ok, {path, to_stat(stat)}}
-
-      _other ->
-        :error
+    with {:ok, stat} <- File.stat(full, time: :posix),
+         {:ok, stat} <- file_or_directory(stat) do
+      {:ok, {path, to_stat(stat)}}
+    else
+      _other -> :error
     end
   end
 
