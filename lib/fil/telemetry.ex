@@ -64,10 +64,9 @@ defmodule Fil.Telemetry do
 
   A copy or a rename across disks is a `:cp` or `:rename` span with the operations it runs nested inside: a streamed
   `:read` of the source, a `:write` to the destination that reads the stream, and for a rename an `:rm` of the source.
-  A rename off a read-only disk is refused before them, so its span has nothing nested.
-  A plugin that calls `Fil` nests its operations the same way. So a counter of all `[:fil, :op, :stop]` events counts
-  a copy across disks three times, and an error of its read twice: on the `:read` and on the `:cp`. Filter or tag by
-  `:op` where that matters.
+  A rename off a read-only disk is refused before them, so its span has nothing nested. A plugin that calls `Fil` nests
+  its operations the same way. So a counter of all `[:fil, :op, :stop]` events counts a copy across disks three times,
+  and an error of its read twice: on the `:read` and on the `:cp`. Filter or tag by `:op` where that matters.
 
   ## Stream events
 

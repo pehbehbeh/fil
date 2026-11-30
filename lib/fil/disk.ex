@@ -239,8 +239,7 @@ defmodule Fil.Disk do
   end
 
   @doc false
-  # Whether the disk refuses every change: `Fil.Plugin.ReadOnly` is attached (under any name, as `Fil.attach/4` allows),
-  # or the adapter says so with `c:Fil.Adapter.read_only?/1`.
+  # `Fil.attach/4` takes any name, so `Fil.Plugin.ReadOnly` is found by its callback.
   @spec read_only?(t()) :: boolean()
   def read_only?(%__MODULE__{adapter: {module, state}, plugins: plugins}) do
     Enum.any?(plugins, &match?({_name, {Fil.Plugin.ReadOnly, :call}, _opts}, &1)) or
