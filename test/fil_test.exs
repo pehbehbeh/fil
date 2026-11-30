@@ -61,6 +61,48 @@ defmodule FilTest do
     end
   end
 
+  describe "signed_url/3" do
+    setup do
+      disk =
+        [adapter: Fil.Adapter.Memory]
+        |> Fil.disk()
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+
+      {:ok, disk: disk}
+    end
+
+    test "can't take window: and signed_at: together", %{disk: disk} do
+      now = DateTime.utc_now()
+
+      assert_raise ArgumentError, ~r/:window and :signed_at options can't be combined/, fn ->
+        Fil.signed_url(disk, "a.txt", window: 3600, signed_at: now)
+      end
+    end
+
+    test "caps window: and expires_in: at 7 days together", %{disk: disk} do
+      assert {:ok, _url} = Fil.signed_url(disk, "a.txt", window: 6 * 24 * 60 * 60, expires_in: 24 * 60 * 60)
+
+      assert_raise ArgumentError, ~r/:window and :expires_in options can be at most 604800 seconds/, fn ->
+        Fil.signed_url(disk, "a.txt", window: 6 * 24 * 60 * 60, expires_in: 24 * 60 * 60 + 1)
+      end
+    end
+
+    test "refuses a signed_at: in the future or one whose URL has expired", %{disk: disk} do
+      now = DateTime.utc_now(:second)
+      in_a_minute = DateTime.add(now, 60)
+      two_minutes_ago = DateTime.add(now, -120)
+      assert {:ok, _url} = Fil.signed_url(disk, "a.txt", signed_at: now)
+
+      assert_raise ArgumentError, ~r/:signed_at option can't be in the future/, fn ->
+        Fil.signed_url(disk, "a.txt", signed_at: in_a_minute)
+      end
+
+      assert_raise ArgumentError, ~r/has already expired/, fn ->
+        Fil.signed_url(disk, "a.txt", signed_at: two_minutes_ago, expires_in: 60)
+      end
+    end
+  end
+
   describe "argument handling" do
     setup do
       {:ok, disk: Fil.disk(adapter: Local, root: "/tmp/fil")}

@@ -56,8 +56,33 @@ defmodule Fil.DiskTest do
       refute Map.has_key?(query, "disposition")
     end
 
+    test "set a window, which signed_at: in a call replaces" do
+      disk =
+        [adapter: Fil.Adapter.Memory, signed_url: [window: 3600, expires_in: 1800]]
+        |> Fil.disk()
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+
+      now = System.os_time(:second)
+      window_end = now - rem(now, 3600) + 3600
+      signed_at = DateTime.from_unix!(now - 60)
+
+      windowed = signed_query(disk, "logo.png")
+      at = signed_query(disk, "logo.png", signed_at: signed_at)
+
+      assert String.to_integer(windowed["expires"]) == window_end + 1800
+      assert String.to_integer(at["expires"]) == now - 60 + 1800
+    end
+
     test "raise on options a disk can't set" do
-      for signed_url <- [[if_exists: :error], [disposition: {:attachment, "a.pdf"}], [query: []], [expires_in: 0]] do
+      signed_at = DateTime.utc_now()
+
+      for signed_url <- [
+            [if_exists: :error],
+            [disposition: {:attachment, "a.pdf"}],
+            [query: []],
+            [expires_in: 0],
+            [signed_at: signed_at]
+          ] do
         assert_raise ArgumentError, ~r/signed_url/, fn ->
           Fil.disk(adapter: Fil.Adapter.Memory, signed_url: signed_url)
         end

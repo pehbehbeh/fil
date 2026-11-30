@@ -1599,6 +1599,35 @@ defmodule Fil.Adapter.S3Test do
       assert requests() == []
     end
 
+    test "presigns at the start of the window, until expires_in after its end" do
+      now = System.os_time(:second)
+      window_start = now - rem(now, 3600)
+
+      query =
+        disk()
+        |> Fil.signed_url!("logo.png", window: 3600, expires_in: 1800)
+        |> query()
+
+      assert signed_at(query) == DateTime.from_unix!(window_start)
+      assert query["X-Amz-Expires"] == "5400"
+    end
+
+    test "presigns at signed_at" do
+      signed_at =
+        :second
+        |> System.os_time()
+        |> Kernel.-(60)
+        |> DateTime.from_unix!()
+
+      query =
+        disk()
+        |> Fil.signed_url!("logo.png", signed_at: signed_at, expires_in: 300)
+        |> query()
+
+      assert signed_at(query) == signed_at
+      assert query["X-Amz-Expires"] == "300"
+    end
+
     test "presigns a PUT differently" do
       assert {:ok, get} = Fil.signed_url(disk(), "upload.bin")
       assert {:ok, %{url: put}} = Fil.signed_upload(disk(), "upload.bin")
@@ -2102,6 +2131,11 @@ defmodule Fil.Adapter.S3Test do
     |> URI.parse()
     |> Map.fetch!(:query)
     |> URI.decode_query()
+  end
+
+  defp signed_at(query) do
+    {:ok, signed_at, 0} = DateTime.from_iso8601(query["X-Amz-Date"], :basic)
+    signed_at
   end
 
   # Presigns the URL's PUT again, at the time it was signed, with `headers`.

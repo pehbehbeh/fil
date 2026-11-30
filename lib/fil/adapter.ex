@@ -212,9 +212,11 @@ defmodule Fil.Adapter do
   Optional. Adapters whose storage can't sign URLs leave it out, and `Fil.signed_url/2` then returns a
   `Fil.UnsupportedError`. `Fil.Plugin.URL` signs URLs for those disks, and `Fil.Plug` serves them.
 
-  `opts` has `:expires_in` and `:query` as `Fil.signed_url/3` validated them, and with `disposition:`, `:disposition`
-  as the finished `content-disposition` header value. The storage has to send that header with the download, and the
-  URL's signature has to cover it and the `:query` parameters. A request with another path, method or parameter than
+  `opts` has `:signed_at` and `:expires_at` (both a `DateTime`, at most 7 days apart), `:query` as `Fil.signed_url/3`
+  validated it, and with `disposition:`, `:disposition` as the finished `content-disposition` header value. The URL
+  works until `:expires_at`, and is the same for the same options, so the adapter doesn't read the clock. The storage
+  has to send the disposition header with the download, and the URL's signature has to cover it and the `:query`
+  parameters. A request with another path, method or parameter than
   the URL was signed for gets a status in the 4xx range. A storage that can't sign `:query` returns a
   `Fil.UnsupportedError` when there is one.
   """
@@ -226,10 +228,10 @@ defmodule Fil.Adapter do
   Optional, like `c:signed_url/3`: without it, `Fil.signed_upload/2` returns a `Fil.UnsupportedError`, and
   `Fil.Plugin.URL` signs uploads for the disk instead.
 
-  `opts` has `:expires_in` and `:query`, as for `c:signed_url/3`, and may have `:content_type`, `:size` and
-  `:if_exists`. The result is a `PUT` with the file as the body, or a `POST` with form fields before it. Its headers are
-  the ones the client has to send: `content-type` for `:content_type`, `if-none-match: *` for `if_exists: :error`, and
-  any the storage needs. `:expires_at` is when the URL stops working. The storage refuses an upload with another
+  `opts` has `:expires_in` (in seconds, at most 7 days), `:query` as for `c:signed_url/3`, and may have
+  `:content_type`, `:size` and `:if_exists`. The result is a `PUT` with the file as the body, or a `POST` with form
+  fields before it. Its headers are the ones the client has to send: `content-type` for `:content_type`,
+  `if-none-match: *` for `if_exists: :error`, and any the storage needs. `:expires_at` is when the URL stops working. The storage refuses an upload with another
   `content-type` or `content-length` where it can (see `c:binds_uploads?/1`), and with `if_exists: :error` one that
   finds a file at the path. A request with another path or method, or a changed parameter, writes nothing.
   """

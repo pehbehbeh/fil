@@ -29,6 +29,13 @@ defmodule Fil.Disk do
                 disposition: [
                   type: {:in, [:inline, :attachment]},
                   doc: "The `content-disposition` of downloads."
+                ],
+                window: [
+                  type: :pos_integer,
+                  doc: """
+                  The window in seconds in which signed URLs are the same (see `Fil.signed_url/3`). A call with
+                  `:signed_at` replaces it.
+                  """
                 ]
               ],
               doc: """

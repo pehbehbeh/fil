@@ -533,6 +533,29 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert query["sig"] == expected
     end
 
+    test "expires expires_in after the end of the window, or after signed_at, without a start time" do
+      now = System.os_time(:second)
+      window_end = now - rem(now, 3600) + 3600
+      signed_at = DateTime.from_unix!(now - 60)
+
+      windowed =
+        disk()
+        |> Fil.signed_url!("logo.png", window: 3600, expires_in: 1800)
+        |> url_query()
+
+      at =
+        disk()
+        |> Fil.signed_url!("logo.png", signed_at: signed_at, expires_in: 300)
+        |> url_query()
+
+      assert {:ok, windowed_expiry, 0} = DateTime.from_iso8601(windowed["se"])
+      assert DateTime.to_unix(windowed_expiry) == window_end + 1800
+      assert {:ok, expiry, 0} = DateTime.from_iso8601(at["se"])
+      assert DateTime.to_unix(expiry) == now - 60 + 300
+      refute Map.has_key?(windowed, "st")
+      refute Map.has_key?(at, "st")
+    end
+
     test "leaves the protocol open on an http endpoint" do
       azurite = disk(endpoint: "http://127.0.0.1:10000/acct")
       assert {:ok, url} = Fil.signed_url(azurite, "a.txt")
