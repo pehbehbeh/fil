@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "include-component-in-tag": false,
+  "packages": {
+    ".": {
+      "release-type": "elixir",
+      "package-name": "fil",
+      "bump-minor-pre-major": true,
+      "extra-files": ["README.md", "guides/installation.md", "guides/tour.livemd", "lib/fil/kino.ex"]
+    }
+  }
+}
