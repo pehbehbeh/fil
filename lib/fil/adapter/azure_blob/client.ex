@@ -78,24 +78,19 @@ defmodule Fil.Adapter.AzureBlob.Client do
   end
 
   @doc """
-  A SAS URL for `path` with the permissions and the disposition in `fields`, and when it expires. A URL for `http:`
-  (Azurite) can't require HTTPS.
+  A SAS URL for `path` with the permissions, the expiry and the disposition in `fields`. A URL for `http:` (Azurite)
+  can't require HTTPS.
   """
-  @spec sas_url(AzureBlob.t(), String.t(), map(), keyword()) :: {String.t(), DateTime.t()}
-  def sas_url(state, path, fields, opts) do
+  @spec sas_url(AzureBlob.t(), String.t(), map()) :: String.t()
+  def sas_url(state, path, fields) do
     base_url = public_base_url(state)
     key = ObjectStore.key(state, path)
     protocol = if String.starts_with?(base_url, "https:"), do: "https"
 
-    expires =
-      :second
-      |> DateTime.utc_now()
-      |> DateTime.add(Keyword.get(opts, :expires_in, 900))
-
-    fields = Map.merge(fields, %{expires: expires, version: @version, protocol: protocol})
+    fields = Map.merge(fields, %{version: @version, protocol: protocol})
     query = Signing.service_sas(state.account, state.account_key, state.container, key, fields)
 
-    {blob_url(base_url, key, query), expires}
+    blob_url(base_url, key, query)
   end
 
   @doc "The container URL clients get: at the public endpoint, while requests the disk makes itself use `:endpoint`."

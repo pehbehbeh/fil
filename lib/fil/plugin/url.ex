@@ -160,9 +160,14 @@ defmodule Fil.Plugin.URL do
 
   def call(op, next, _opts), do: next.(op)
 
-  # `Fil` has validated `:expires_in` (at most 7 days).
+  # `Fil` has computed `:expires_at`, at most 7 days after the signing time.
   defp signed_url(op, base_url, secret) do
-    with {:ok, path} <- normalize(op.path), do: {:ok, sign(base_url, secret, path, op.options)}
+    expires =
+      op.options
+      |> Keyword.fetch!(:expires_at)
+      |> DateTime.to_unix()
+
+    with {:ok, path} <- normalize(op.path), do: {:ok, sign(base_url, secret, path, [expires: expires] ++ op.options)}
   end
 
   # `Fil.Plug` takes the `content-type` and `if_exists` from the signed URL, so the headers are only what a client

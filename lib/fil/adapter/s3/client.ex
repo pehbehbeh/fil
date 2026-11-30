@@ -52,17 +52,23 @@ defmodule Fil.Adapter.S3.Client do
   def check_credentials(_state), do: :ok
 
   @doc """
-  Presigns `url` for `method`, signed at `now`.
+  Presigns `url` for `method`, signed at `opts[:signed_at]` and valid until `opts[:expires_at]`.
 
   `Req.Utils.aws_sigv4_url/1` is private Req API, and this is its only caller. Req isn't pinned for it: if a release
-  drops it, presigning crashes. It has no option for a
-  session token, but it signs any extra query parameters, so the token goes in that way, and so do the
-  `response-content-disposition` S3 answers the download with and the caller's `:query`. An upload's `:content_type`,
-  `:size` and `if_exists: :error` become signed headers (`upload_headers/1`), which the client has to send as they
-  are.
+  drops it, presigning crashes. It has no option for a session token, but it signs any extra query parameters, so the
+  token goes in that way, and so do the `response-content-disposition` S3 answers the download with and the caller's
+  `:query`. An upload's `:content_type`, `:size` and `if_exists: :error` become signed headers (`upload_headers/1`),
+  which the client has to send as they are.
   """
-  @spec presign(S3.t(), String.t(), :get | :put, keyword(), DateTime.t()) :: String.t()
-  def presign(state, url, method, opts, now \\ DateTime.utc_now()) do
+  @spec presign(S3.t(), String.t(), :get | :put, keyword()) :: String.t()
+  def presign(state, url, method, opts) do
+    signed_at = Keyword.fetch!(opts, :signed_at)
+
+    expires =
+      opts
+      |> Keyword.fetch!(:expires_at)
+      |> DateTime.diff(signed_at)
+
     query =
       Enum.reject(
         [
@@ -78,10 +84,10 @@ defmodule Fil.Adapter.S3.Client do
       secret_access_key: state.secret_access_key,
       region: state.region,
       service: :s3,
-      datetime: now,
+      datetime: signed_at,
       method: method,
       url: url,
-      expires: Keyword.get(opts, :expires_in, 900),
+      expires: expires,
       headers: upload_headers(opts),
       query: query
     ]

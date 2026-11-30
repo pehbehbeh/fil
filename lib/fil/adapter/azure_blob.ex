@@ -722,13 +722,18 @@ defmodule Fil.Adapter.AzureBlob do
     {:ok, Client.blob_url(base_url, ObjectStore.key(state, path), [])}
   end
 
-  # `Fil` has validated `:expires_in` (at most 7 days) and built `:disposition`.
+  # `Fil` has computed `:expires_at` and built `:disposition`. Without `st`, the URL works from the moment it's signed
+  # (Microsoft advises against a start time because of clock skew), and `:signed_at` isn't needed.
   @impl Fil.Adapter
   def signed_url(state, path, opts) do
     with :ok <- Client.check_signing(state, opts) do
-      fields = %{permissions: "r", disposition: Keyword.get(opts, :disposition)}
-      {url, _expires_at} = Client.sas_url(state, path, fields, opts)
-      {:ok, url}
+      fields = %{
+        permissions: "r",
+        expires: Keyword.fetch!(opts, :expires_at),
+        disposition: Keyword.get(opts, :disposition)
+      }
+
+      {:ok, Client.sas_url(state, path, fields)}
     end
   end
 
@@ -746,7 +751,12 @@ defmodule Fil.Adapter.AzureBlob do
         |> ObjectStore.put_if_exists(opts)
         |> Map.new()
 
-      {url, expires_at} = Client.sas_url(state, path, %{permissions: permissions}, opts)
+      expires_at =
+        :second
+        |> DateTime.utc_now()
+        |> DateTime.add(Keyword.get(opts, :expires_in, 900))
+
+      url = Client.sas_url(state, path, %{permissions: permissions, expires: expires_at})
       {:ok, %{method: :put, url: url, headers: headers, fields: [], expires_at: expires_at}}
     end
   end

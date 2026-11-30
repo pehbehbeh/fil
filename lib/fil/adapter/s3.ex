@@ -746,7 +746,7 @@ defmodule Fil.Adapter.S3 do
   def url(state, path, _opts),
     do: {:ok, Client.object_url(state, ObjectStore.key(state, path), [], Client.public_base_url(state))}
 
-  # `Fil` has validated `:expires_in` (at most 7 days, the limit of S3) and built `:disposition`.
+  # `Fil` has capped `:expires_at` at 7 days after `:signed_at`, the limit of S3, and built `:disposition`.
   @impl Fil.Adapter
   def signed_url(state, path, opts) do
     with :ok <- Client.check_credentials(state) do
@@ -763,7 +763,8 @@ defmodule Fil.Adapter.S3 do
   @impl Fil.Adapter
   def signed_upload(state, path, opts) do
     with :ok <- Client.check_credentials(state) do
-      now = DateTime.utc_now(:second)
+      signed_at = DateTime.utc_now(:second)
+      expires_at = DateTime.add(signed_at, Keyword.get(opts, :expires_in, 900))
       url = Client.public_object_url(state, ObjectStore.key(state, path))
 
       headers =
@@ -772,12 +773,12 @@ defmodule Fil.Adapter.S3 do
         |> Map.new()
         |> Map.delete("content-length")
 
-      expires_at = DateTime.add(now, Keyword.get(opts, :expires_in, 900))
+      presign_opts = [signed_at: signed_at, expires_at: expires_at] ++ opts
 
       {:ok,
        %{
          method: :put,
-         url: Client.presign(state, url, :put, opts, now),
+         url: Client.presign(state, url, :put, presign_opts),
          headers: headers,
          fields: [],
          expires_at: expires_at
