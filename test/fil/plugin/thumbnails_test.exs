@@ -202,6 +202,27 @@ defmodule Fil.Plugin.ThumbnailsTest do
       assert Fil.ls!(disk) == []
     end
 
+    test "come after Fil.Plugin.Validation, which refuses an upload before it's collected and decoded" do
+      pulled = :counters.new(1, [])
+
+      chunks =
+        Stream.map(1..20, fn _chunk ->
+          :counters.add(pulled, 1, 1)
+          :binary.copy("x", 1_000)
+        end)
+
+      disk =
+        [adapter: Memory]
+        |> Fil.disk()
+        |> Fil.Plugin.Validation.attach(max_size: 1_500)
+        |> Thumbnails.attach(variants: [small: [width: 100]])
+
+      # libvips would refuse the content as {:not_an_image, _} if it saw it.
+      assert {:error, %Fil.InvalidContentError{reason: {:too_large, 1_500}}} = Fil.write(disk, "big.png", chunks)
+      assert :counters.get(pulled, 1) == 2
+      assert Fil.ls!(disk) == []
+    end
+
     test "refuse an image with more than :max_pixels" do
       disk = disk(max_pixels: 1000)
 

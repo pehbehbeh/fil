@@ -169,9 +169,16 @@ defmodule Fil.Plugin.Thumbnails do
   to the whole file per image written at the same time, plus libvips' working memory. `Fil.Plug` limits uploads with
   `:max_body_size`. Every other write stays a stream.
 
-  Attach the plugin first, before plugins that rewrite paths or change content (compression, encryption), so it sees
-  the image as the caller wrote it. Its variant writes still go through those plugins. `Fil.Plugin.ContentType`
-  before it does no harm.
+  Attach `Fil.Plugin.Validation` (and `Fil.Plugin.ContentType`) before this plugin, so its `:max_size` and content
+  types refuse an upload before it's collected and libvips decodes it. In the other order, an upload is read into
+  memory whole and decoded, and only then refused. Attach this plugin before plugins that rewrite paths or change
+  content (compression, encryption), so it sees the image as the caller wrote it. Its variant writes still go through
+  those plugins:
+
+      disk
+      |> Fil.Plugin.Validation.attach(max_size: 10_000_000, content_types: ["image/*"])
+      |> Fil.Plugin.Thumbnails.attach(variants: [small: [width: 200]])
+      |> MyApp.Encryption.attach()
 
   Two writes to the same path at the same time can leave the variants of one next to the image of the other.
 
