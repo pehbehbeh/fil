@@ -7,9 +7,9 @@ The Hex package is `fil`.
 
 - **Return values:** every function that can fail returns `{:ok, result} | {:error, exception}`. Actions on files
   return `{:ok, %Fil.Ref{}}`. Bang variants raise the same exception.
-- **Before 1.0:** the best API takes priority over compatibility. Renaming or removing public API is fine, with a
-  `### Changed` or `### Removed` entry in the changelog. Don't keep the old name as a deprecated alias. A removed option
-  raises instead of being ignored.
+- **Before 1.0:** the best API takes priority over compatibility. Renaming or removing public API is fine, as a
+  breaking change (`feat!:`, see Releases). Don't keep the old name as a deprecated alias. A removed option raises
+  instead of being ignored.
 - **Names and semantics:** the API, the adapter callbacks and the `Fil.Op` names use `File`'s vocabulary (`read`,
   `write`, `stream`, `stat`, `ls`, `cp`, `rename`, `rm`, `rm_rf`, `exists?`, `dir?`), but the semantics follow the
   object store model on every adapter: `rm` is idempotent, `write` creates parents, paths are jailed to the disk root.
@@ -124,15 +124,13 @@ docker compose up -d        # RustFS (S3, verifies SigV4) and Azurite (Azure Blo
 mix test.integration        # runs the @tag :integration suites against the compose.yml services
 mix format                  # 120 columns, Quokka plugin
 mix credo                   # strict, every check enabled (see .credo.exs)
-bin/check-changelog         # every entry under Unreleased links to its pull request (see Changelog)
 bin/check-notebooks         # runs every guides/*.livemd against this checkout (see Etiquette)
-bin/release 0.2.0           # releases main to Hex (see its header)
 ```
 
 ## CI
 
-`.github/workflows/ci.yml` checks formatting, `mix credo`, `mix docs --warnings-as-errors` and `bin/check-changelog` on
-the latest Elixir, and runs `mix test` on every supported Elixir minor version (1.18 and later), each with the newest
+`.github/workflows/ci.yml` checks formatting, `mix credo` and `mix docs --warnings-as-errors` on the latest Elixir, and
+runs `mix test` on every supported Elixir minor version (1.18 and later), each with the newest
 OTP it supports. Fil supports the last three OTP releases, the ones OTP still maintains (27, 28 and 29 now), and the
 matrix covers each of them. The integration suites run once, on the latest Elixir, against RustFS and Azurite started
 from `compose.yml`. The notebooks job runs `bin/check-notebooks` on the latest Elixir. When `elixir:` in `mix.exs`
@@ -142,28 +140,38 @@ The checks job also compiles `fil` without its optional dependencies (`mix compi
 path), so a module that uses Plug, Vix, Kino or Phoenix LiveView without a compile guard (`if Code.ensure_loaded?(...)`)
 fails the build.
 
-The last job, `CI passed`, fails if any other job failed, was cancelled or was skipped. It's the only check the ruleset
-on `main` requires, so the ruleset stays the same when the matrix changes. A new job goes into its `needs:`.
+The job `CI passed` fails if any job it needs failed, was cancelled or was skipped. The ruleset on `main` requires it
+and `Conventional PR title` (`.github/workflows/pr-title.yml`), so the ruleset stays the same when the matrix changes. A
+new test job goes into its `needs:`. The `release` and `publish` jobs run after it (see Releases).
 
-Pull requests are merged with a merge commit (squash and rebase merging are off), so the commits of a branch stay as
-they are and `git log --first-parent main` shows one line per pull request.
+## Releases
 
-## Changelog
+[release-please](https://github.com/googleapis/release-please) builds the changelog and the next version from the
+commits on `main`, configured in `release-please-config.json` and `.release-please-manifest.json`. The reasons are in
+[ADR 0013](docs/adr/0013-releases-from-conventional-commits.md).
 
-`CHANGELOG.md` follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/): newest first, one entry per
-user-visible change under `### Added`, `Changed`, `Deprecated` (not before 1.0), `Removed`, `Fixed` or `Security`, added
-under `## [Unreleased]` in the same pull request as the change. Entries describe the difference from the last release: a
-change to something that's new in the same release updates that feature's entry, adding its pull request's link, instead
-of getting an entry of its own. User-visible changes always go through a pull request; direct pushes to `main` are only
-for changes without an entry. Each entry ends with an inline link to its pull request, such as
-`([#1](https://github.com/pehbehbeh/fil/pull/1))`, or `([#1](...), [#4](...))` for several. Add it in a commit once
-`gh pr create` has returned the number: issues and pull requests share their numbers, so don't guess it. Inline, because
-the GitHub release gets only the section, without the link definitions at the end. `bin/check-changelog` enforces it for
-the entries under Unreleased, in CI and in `bin/release`. Released sections are headed `## [0.2.0] - 2026-10-01`.
-`bin/release` keeps the link definitions at the end, which compare each version with the one before. The file is in the
-Hex package and a Guides tab on HexDocs, so each published version includes its changelog.
+- **Pull requests** are squashed (merge commits and rebase merging are off), with the title as the commit message and
+  the description as its body. The title is a Conventional Commit (`feat(zip): read Zip64 archives`,
+  `fix: keep the content type on copy`), and the issue goes into the description (`Refs #73`), not the title. `feat`
+  and `fix` titles become changelog entries as they are, so write them for users. A breaking change gets a `!` after
+  the type (`feat!: sign uploads with Fil.signed_upload/3`) and a `BREAKING CHANGE:` footer in the description that
+  says what users have to change. Before 1.0, `feat` and breaking changes bump the minor version, everything else
+  the patch version.
+- **Releasing:** after each push to `main`, the `release` job in `ci.yml` opens or updates a release PR with the next
+  version, its changelog section and the version in the docs examples (the `x-release-please` markers in `README.md`,
+  `guides/` and `Fil.Kino`). They say `{:fil, "~> 0.3.0"}`, because release-please can only replace a whole version.
+  The release PR comes from `GITHUB_TOKEN`, which starts no workflows, so it has no CI and is merged with the admin
+  bypass of the ruleset. Merging it tags `vX.Y.Z` and creates the GitHub release, and the `publish` job publishes to
+  Hex with Hex's workload identity, which trusts `ci.yml` and the `hex` environment, so there's no API key.
+- **Backports:** create the branch from the release (`git checkout -b v0.3 v0.3.0`) and push it, then open a pull
+  request against `v0.3` with the fix cherry-picked. CI runs on `v[0-9]*` branches too, so release-please opens a
+  patch release PR there. A `v0.N` branch is never merged anywhere.
+- **Bad release:** `mix hex.retire fil 0.3.0 security --message "..."` warns users on `mix deps.get`. A version can't be
+  replaced, so the fix is the next patch version.
 
-Releases, milestones and backports are in the header of `bin/release`, the testing conventions in `test/CLAUDE.md`.
+The sections up to 0.3.0 in `CHANGELOG.md` predate release-please and keep their Keep a Changelog format. The file is in
+the Hex package and a Guides tab on HexDocs, so each published version includes its changelog. The testing conventions
+are in `test/CLAUDE.md`.
 
 ## Etiquette
 
