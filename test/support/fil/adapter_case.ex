@@ -1236,7 +1236,8 @@ defmodule Fil.AdapterCase do
 
       test "a copy or a move onto itself leaves the file as it is, also from another disk of the same storage",
            %{disk: disk} do
-        assert {:ok, source} = Fil.write(disk, "a.txt", "a")
+        assert {:ok, source} = Fil.write(disk, "a.txt", "a", content_type: "text/markdown")
+        assert {:ok, %Fil.Stat{content_type: content_type}} = Fil.stat(source)
         attached = Fil.attach(disk, :noop, fn op, next, _opts -> next.(op) end)
 
         for copy_or_move <- [&Fil.cp/3, &Fil.rename/3], dest <- [source, Fil.ref(attached, "a.txt")] do
@@ -1244,6 +1245,8 @@ defmodule Fil.AdapterCase do
           assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} = copy_or_move.(source, dest, if_exists: :error)
 
           assert Fil.read(disk, "a.txt") == {:ok, "a"}
+          # A copy through a stream would have written the file again, without its content type.
+          assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(source)
         end
       end
 
