@@ -212,8 +212,10 @@ defmodule Fil.Adapter.AzureBlob do
   rounded up to a whole MiB.
 
   Blocks that are never committed, because the write failed or was killed, have nothing to abort: Azure deletes them
-  after 7 days. Each upload gives its blocks IDs of its own, so two uploads to the same path don't mix. The first one to
-  commit wins, and Azure discards the other one's blocks, so the other one fails with `Fil.ConflictError`.
+  after 7 days. Each upload gives its blocks IDs of its own, so two uploads to the same path don't mix. A write to the
+  same path that finishes first can discard the blocks of an upload that hasn't committed yet (a Put Blob always does),
+  and its commit then fails with `InvalidBlockList`, a `Fil.ConflictError`. Azure sends that code for any block list it
+  can't commit, but Fil lists only the blocks it has just sent, so a write that raced it is the usual cause.
 
   ### Checksums
 
@@ -251,7 +253,7 @@ defmodule Fil.Adapter.AzureBlob do
   | `AuthorizationPermissionMismatch`, `InsufficientAccountPermissions` | `Fil.AccessDeniedError` |
   | `BlobAlreadyExists`, `ConditionNotMet`, `412` | `Fil.AlreadyExistsError` |
   | `LeaseIdMissing`, `LeaseIdMismatchWithBlobOperation`, `LeaseIdMismatchWithLeaseOperation` | `Fil.ConflictError` |
-  | `InvalidBlockList`: another upload in blocks to the same path committed first | `Fil.ConflictError` |
+  | `InvalidBlockList` | `Fil.ConflictError` |
   | `RequestBodyTooLarge`, `InvalidBlobOrBlock` | `Fil.InvalidContentError` |
   | a stream without a size that needs more than 50,000 blocks | `Fil.InvalidContentError`, `reason: :too_many_parts` |
   | `Md5Mismatch`, `Crc64Mismatch` | `Fil.ChecksumMismatchError` |
