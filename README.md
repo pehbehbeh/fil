@@ -25,7 +25,7 @@ Adapters: [`Local`](https://fil.hexdocs.pm/Fil.Adapter.Local.html),
 
 ```elixir
 Mix.install([
-  {:fil, "~> 0.2"}
+  {:fil, "~> 0.3"}
 ])
 
 disk = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
