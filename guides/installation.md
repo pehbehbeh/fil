@@ -13,13 +13,15 @@ development, in memory in tests and S3 buckets or Azure Blob Storage containers 
 
 Add `fil` to your dependencies in `mix.exs`:
 
+<!-- x-release-please-start-version -->
 ```elixir
 def deps do
   [
-    {:fil, "~> 0.2"}
+    {:fil, "~> 0.3.0"}
   ]
 end
 ```
+<!-- x-release-please-end -->
 
 Then fetch it:
 
@@ -29,11 +31,13 @@ mix deps.get
 
 In a script or a Livebook, `Mix.install/1` is enough:
 
+<!-- x-release-please-start-version -->
 ```elixir
-Mix.install([{:fil, "~> 0.2"}])
+Mix.install([{:fil, "~> 0.3.0"}])
 
 disk = Fil.disk(adapter: Fil.Adapter.Local, root: "storage")
 ```
+<!-- x-release-please-end -->
 
 With [Kino](https://hexdocs.pm/kino) installed too, `Fil.Kino.browser/1` shows the files of a disk in Livebook,
 `Fil.Kino.upload/1` is a file field that writes uploads to a disk, and a Fil disk smart cell builds a disk from a form.

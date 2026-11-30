@@ -23,9 +23,10 @@ Adapters: [`Local`](https://fil.hexdocs.pm/Fil.Adapter.Local.html),
 [`Null`](https://fil.hexdocs.pm/Fil.Adapter.Null.html),
 [`Zip`](https://fil.hexdocs.pm/Fil.Adapter.Zip.html).
 
+<!-- x-release-please-start-version -->
 ```elixir
 Mix.install([
-  {:fil, "~> 0.2"}
+  {:fil, "~> 0.3.0"}
 ])
 
 disk = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
@@ -35,6 +36,7 @@ disk
 |> Fil.read!()
 #=> "World"
 ```
+<!-- x-release-please-end -->
 
 With `adapter: Fil.Adapter.S3`, a bucket and credentials, the same code writes to S3.
 
