@@ -55,6 +55,15 @@ defmodule Fil.Plugin.URLTest do
       assert query["signature"] =~ ~r/^[A-Za-z0-9_-]{43}$/
     end
 
+    test "expires expires_in after the end of the window, or after signed_at", %{disk: disk} do
+      {window_start, expires} = Fil.WindowHelper.within(3600, fn -> expires(disk, window: 3600, expires_in: 1800) end)
+      signed_at = System.os_time(:second) - 60
+      signed_at_time = DateTime.from_unix!(signed_at)
+
+      assert expires == window_start + 3600 + 1800
+      assert expires(disk, signed_at: signed_at_time, expires_in: 300) == signed_at + 300
+    end
+
     test "signs GET and PUT differently", %{disk: disk} do
       assert {:ok, get_url} = Fil.signed_url(disk, "a.txt")
       assert {:ok, %{url: put_url}} = Fil.signed_upload(disk, "a.txt")
@@ -182,5 +191,15 @@ defmodule Fil.Plugin.URLTest do
       assert {:error, %Fil.UnsupportedError{op: :url, reason: :no_callback}} = Fil.url(disk, "a.txt")
       assert {:error, %Fil.UnsupportedError{op: :signed_url, reason: :no_callback}} = Fil.signed_url(disk, "a.txt")
     end
+  end
+
+  defp expires(disk, opts) do
+    disk
+    |> Fil.signed_url!("a.txt", opts)
+    |> URI.parse()
+    |> Map.fetch!(:query)
+    |> URI.decode_query()
+    |> Map.fetch!("expires")
+    |> String.to_integer()
   end
 end
