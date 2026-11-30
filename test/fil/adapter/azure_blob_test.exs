@@ -308,6 +308,13 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert length(requests()) == 4
     end
 
+    test "a commit whose blocks another upload to the same path discarded is a conflict" do
+      stub([response(201), response(201), response(400, error_xml("InvalidBlockList"))])
+
+      assert {:error, %Fil.ConflictError{op: :write, path: "big.bin", reason: "InvalidBlockList"}} =
+               Fil.write(blocks_disk(), "big.bin", large_chunks())
+    end
+
     test "a stream that raises commits nothing" do
       stub([response(201)])
 
