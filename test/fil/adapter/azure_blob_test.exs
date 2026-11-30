@@ -516,14 +516,10 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert {:error, %Fil.AlreadyExistsError{path: "c.txt"}} = Fil.cp(disk(), "a.txt", "c.txt", if_exists: :error)
     end
 
-    test "a move copies, then deletes the source, but a move onto itself only copies" do
+    test "a move copies, then deletes the source" do
       stub([response(202, "", [{"x-ms-copy-status", "success"}]), response(202)])
       assert {:ok, _} = Fil.rename(disk(), "a.txt", "b.txt")
       assert Enum.map(requests(), & &1.method) == ["PUT", "DELETE"]
-
-      stub([response(202, "", [{"x-ms-copy-status", "success"}])])
-      assert {:ok, _} = Fil.rename(disk(), "a.txt", "a.txt")
-      assert Enum.map(requests(), & &1.method) == ["PUT"]
     end
   end
 

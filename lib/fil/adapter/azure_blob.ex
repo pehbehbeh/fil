@@ -700,11 +700,7 @@ defmodule Fil.Adapter.AzureBlob do
 
   defp copied(_state, _dest, status, _left), do: {:error, %Fil.UnknownError{reason: {:copy_status, status}}}
 
-  # A move onto itself is a copy onto itself, which keeps the file (or finds it there with `if_exists: :error`), without
-  # the Delete Blob that would remove it.
   @impl Fil.Adapter
-  def rename(state, path, path, opts), do: cp(state, path, path, opts)
-
   def rename(state, src, dest, opts) do
     with :ok <- cp(state, src, dest, opts), do: rm(state, src, opts)
   end

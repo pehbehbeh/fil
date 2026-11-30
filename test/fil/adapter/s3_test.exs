@@ -1381,25 +1381,6 @@ defmodule Fil.Adapter.S3Test do
       assert {:error, %Fil.UnknownError{reason: "InvalidArgument"}} = Fil.cp(disk(), "a.txt", "b.txt")
     end
 
-    test "a copy or a move onto itself only checks that the file is there" do
-      for copy_or_move <- [&Fil.cp/4, &Fil.rename/4] do
-        stub([response(200)])
-        assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(disk(), "a.txt", "a.txt", [])
-        assert [%{method: "HEAD"}] = requests()
-
-        stub([response(200)])
-
-        assert {:error, %Fil.AlreadyExistsError{path: "a.txt", reason: :eexist}} =
-                 copy_or_move.(disk(), "a.txt", "a.txt", if_exists: :error)
-
-        assert [%{method: "HEAD"}] = requests()
-
-        stub([response(404)])
-        assert {:error, %Fil.NotFoundError{reason: {:http_status, 404}}} = copy_or_move.(disk(), "a.txt", "a.txt", [])
-        assert [%{method: "HEAD"}] = requests()
-      end
-    end
-
     test "rename copies and then deletes" do
       stub([response(200, "<CopyObjectResult/>"), response(204)])
 

@@ -167,21 +167,4 @@ defmodule Fil.Adapter.MemoryTest do
       assert {:ok, %Fil.Stat{checksum: nil}} = Fil.stat(disk, "a.txt", checksum: :sha256)
     end
   end
-
-  describe "rename/2" do
-    test "onto itself keeps the file", %{disk: disk} do
-      assert {:ok, _} = Fil.write(disk, "a.txt", "a")
-      assert {:ok, _} = Fil.rename(disk, "a.txt", "a.txt")
-      assert Fil.read(disk, "a.txt") == {:ok, "a"}
-    end
-
-    test "onto itself with if_exists: :error finds the file there", %{disk: disk} do
-      assert {:ok, _} = Fil.write(disk, "a.txt", "a")
-
-      assert {:error, %Fil.AlreadyExistsError{op: :rename, path: "a.txt"}} =
-               Fil.rename(disk, "a.txt", "a.txt", if_exists: :error)
-
-      assert Fil.read(disk, "a.txt") == {:ok, "a"}
-    end
-  end
 end

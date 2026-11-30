@@ -68,7 +68,6 @@ defmodule Fil.Adapter.Memory do
     * The copy keeps the content type and the checksum.
     * With `if_exists: :error`, uses `:ets.insert_new/2`, like a write.
     * Copying a directory returns a `Fil.NotFoundError`.
-    * A copy onto itself leaves the file as it is. With `if_exists: :error`, it returns a `Fil.AlreadyExistsError`.
 
   ### `Fil.rename/4`
 
@@ -76,7 +75,6 @@ defmodule Fil.Adapter.Memory do
       in one step with `:ets.select_delete/2`). A write that replaced the source in the meantime stays.
     * With `if_exists: :error`, such a write fails the move with a `Fil.ConflictError`, and the destination is left as
       it was.
-    * A move onto itself leaves the file as it is. With `if_exists: :error`, it returns a `Fil.AlreadyExistsError`.
 
   ### `Fil.url/3` and `Fil.signed_url/3`
 
@@ -310,15 +308,7 @@ defmodule Fil.Adapter.Memory do
     end
   end
 
-  # A file renamed onto itself stays as it is, unless the rename mustn't replace a file: then it's already there.
   @impl Fil.Adapter
-  def rename(state, path, path, opts) do
-    case Keyword.get(opts, :if_exists, :overwrite) do
-      :overwrite -> :ok
-      :error -> cp(state, path, path, opts)
-    end
-  end
-
   def rename(state, src, dest, opts) do
     store = store!()
 
