@@ -7,7 +7,9 @@ defmodule Fil.Support.XML do
   #
   # Parsing uses OTP's `:xmerl_sax_parser`, built into plain `{name, attributes, children}` tuples of strings. The SAX
   # parser reports names as charlists, so no atoms are created from what the server sent. Documents with a DTD are
-  # rejected before parsing: object stores never send one, and without it there are no entities to expand.
+  # rejected before parsing: object stores never send one, and without it there are no entities to expand. The search
+  # for it runs on the raw bytes, so only UTF-8 without NUL bytes gets through: the parser also decodes UTF-16 (with or
+  # without a byte order mark), whose `<!DOCTYPE` the search wouldn't see.
 
   @type element :: {String.t(), [{String.t(), String.t()}], [element() | String.t()]}
 
@@ -17,7 +19,8 @@ defmodule Fil.Support.XML do
   def parse(binary) when is_binary(binary) do
     binary = String.trim_leading(binary)
 
-    with false <- String.contains?(binary, "<!DOCTYPE"),
+    with true <- String.valid?(binary),
+         false <- String.contains?(binary, [<<0>>, "<!DOCTYPE"]),
          {:ok, {:done, element}, _rest} <- :xmerl_sax_parser.stream(binary, event_fun: &event/3, event_state: []) do
       {:ok, element}
     else
