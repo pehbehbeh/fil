@@ -41,7 +41,8 @@ defmodule Fil.Adapter do
   files as they were.
 
   A copy or a move onto its own path leaves the file where it is, and fails with `Fil.AlreadyExistsError` when the call
-  is exclusive. A copy keeps the content type, where the storage keeps one.
+  is exclusive, also when the destination is on another disk of the same storage (`Fil.Disk.same_storage?/2`). A copy
+  keeps the content type, where the storage keeps one.
 
   The `:etag` that `c:stat/3` returns changes when a write changes the size of the file. A weak etag may miss other
   changes. What an adapter's etag covers is under Operations on the adapter's page.
@@ -150,7 +151,9 @@ defmodule Fil.Adapter do
   `content` is iodata, or a stream of non-empty binaries. `Fil` checks a stream against the `:size` option while the
   adapter reads it, when the caller gave one or `Fil.write/4` found one. If the stream raises, at any point and also
   after its last chunk, the adapter lets the error propagate and writes nothing: the destination keeps what it had
-  before. That's how a plugin refuses content while it's written (`Fil.Op.scan_content/4`).
+  before. That's how a plugin refuses content while it's written (`Fil.Op.scan_content/4`). `Fil` reads a
+  stream with `size: 0` to its end before it calls the adapter and passes `""` instead, so a plugin that refuses empty
+  content leaves the destination as it was.
   """
   @callback write(state(), path(), iodata() | Enumerable.t(), opts()) :: :ok | error()
 

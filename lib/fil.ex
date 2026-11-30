@@ -951,6 +951,10 @@ defmodule Fil do
   destination, the source stays where it was, and the error is the delete's, with `op: :rename` and the source's path
   and disk.
 
+  A move onto its own path follows the [contract](`Fil.Adapter`), also between two disks of the same storage. Disks
+  whose roots overlap, such as Local disks at `/data` and `/data/avatars`, aren't the same storage, so a move from one
+  to the other that names the same file twice deletes it.
+
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> Fil.write!(disk, "draft.txt", "World")
       iex> {:ok, final} = Fil.rename(disk, "draft.txt", "final.txt")
@@ -1598,15 +1602,24 @@ defmodule Fil do
 
     with {:ok, src_ref} <- resolve(src, name, rejection),
          {:ok, dest_ref} <- resolve(dest, name, rejection) do
-      if src_ref.disk == dest_ref.disk do
-        run(src_ref, name, opts, dest: dest_ref.path)
-      else
-        across_disks(src_ref, dest_ref, opts, name)
-      end
+      transfer_resolved(src_ref, dest_ref, opts, name)
     end
   end
 
   defp transfer(other, _dest, _opts, _name), do: not_a_ref!(other)
+
+  defp transfer_resolved(%Ref{disk: disk} = src, %Ref{disk: disk} = dest, opts, name),
+    do: run(src, name, opts, dest: dest.path)
+
+  # Disks that differ only in plugins or credentials are the same storage. Copied across disks, the file would be
+  # streamed onto itself (losing its content type) and, for a move, then deleted.
+  defp transfer_resolved(src, dest, opts, name) do
+    if src.path == dest.path and Disk.same_storage?(src.disk, dest.disk) do
+      with {:ok, _ref} <- run(src, name, opts, dest: src.path), do: {:ok, dest}
+    else
+      across_disks(src, dest, opts, name)
+    end
+  end
 
   # A copy across disks is an operation of its own for `Fil.Telemetry`, with the read, the write and the delete nested
   # in it.

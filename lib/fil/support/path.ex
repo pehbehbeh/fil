@@ -102,16 +102,23 @@ defmodule Fil.Support.Path do
   @spec parents([String.t()], String.t()) :: [String.t()]
   def parents(paths, prefix) do
     paths
-    |> Enum.flat_map(&ancestors(&1, prefix))
-    |> Enum.uniq()
+    |> Enum.reduce(MapSet.new(), &ancestors(&1, prefix, &2))
     |> Enum.sort()
   end
 
-  defp ancestors(path, prefix) do
+  # Once a parent is collected, so are all of its own parents.
+  defp ancestors(path, prefix, collected) do
     case Path.dirname(path) do
-      @root -> []
-      ^prefix -> []
-      parent -> [parent | ancestors(parent, prefix)]
+      @root ->
+        collected
+
+      ^prefix ->
+        collected
+
+      parent ->
+        if MapSet.member?(collected, parent),
+          do: collected,
+          else: ancestors(parent, prefix, MapSet.put(collected, parent))
     end
   end
 

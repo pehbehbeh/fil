@@ -668,6 +668,31 @@ defmodule Fil.AdapterCase do
         assert kept.path == "kept.txt"
       end
 
+      test "a plugin that rejects an empty stream of size 0 at its end writes nothing", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "kept.txt", "original")
+
+        rejecting =
+          Fil.attach(disk, :reject, fn op, next, _opts ->
+            op
+            |> Fil.Op.scan_content(0, fn _chunk, count -> count + 1 end, fn _count ->
+              raise %Fil.InvalidContentError{reason: :empty}
+            end)
+            |> next.()
+          end)
+
+        for path <- ["kept.txt", "new.txt"] do
+          assert {:error, %Fil.InvalidContentError{op: :write, path: ^path, reason: :empty} = error} =
+                   Fil.write(rejecting, path, Stream.map([], & &1), size: 0)
+
+          assert error.disk == rejecting
+        end
+
+        assert Fil.read(disk, "kept.txt") == {:ok, "original"}
+        refute Fil.exists?(disk, "new.txt")
+        assert {:ok, [kept]} = Fil.ls(disk)
+        assert kept.path == "kept.txt"
+      end
+
       test "scanning content keeps it, its chunks and its size", %{disk: disk} do
         test = self()
         content = :crypto.strong_rand_bytes(50_000)
@@ -1234,16 +1259,19 @@ defmodule Fil.AdapterCase do
         assert Fil.read(disk, "b.txt", verify_checksum: true) == {:ok, "hello"}
       end
 
-      test "a copy or a move onto itself leaves the file as it is", %{disk: disk} do
-        assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+      test "a copy or a move onto itself leaves the file as it is, also from another disk of the same storage",
+           %{disk: disk} do
+        assert {:ok, source} = Fil.write(disk, "a.txt", "a", content_type: "text/markdown")
+        assert {:ok, %Fil.Stat{content_type: content_type}} = Fil.stat(source)
+        attached = Fil.attach(disk, :noop, fn op, next, _opts -> next.(op) end)
 
-        for copy_or_move <- [&Fil.cp/4, &Fil.rename/4] do
-          assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(disk, "a.txt", "a.txt", [])
-
-          assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} =
-                   copy_or_move.(disk, "a.txt", "a.txt", if_exists: :error)
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3], dest <- [source, Fil.ref(attached, "a.txt")] do
+          assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(source, dest, [])
+          assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} = copy_or_move.(source, dest, if_exists: :error)
 
           assert Fil.read(disk, "a.txt") == {:ok, "a"}
+          # A copy through a stream would have written the file again, without its content type.
+          assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(source)
         end
       end
 

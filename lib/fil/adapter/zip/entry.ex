@@ -19,7 +19,7 @@ defmodule Fil.Adapter.Zip.Entry do
   import Bitwise
 
   @enforce_keys [:path, :type]
-  defstruct [:path, :type, :flags, :method, :crc, :compressed_size, :size, :offset, :mtime, :local_guess]
+  defstruct [:path, :type, :flags, :method, :crc, :compressed_size, :size, :offset, :mtime, :local_guess, :next_offset]
 
   @type t :: %__MODULE__{
           path: String.t(),
@@ -31,7 +31,8 @@ defmodule Fil.Adapter.Zip.Entry do
           size: non_neg_integer(),
           offset: non_neg_integer(),
           mtime: DateTime.t() | nil,
-          local_guess: non_neg_integer()
+          local_guess: non_neg_integer(),
+          next_offset: non_neg_integer()
         }
 
   @local_header_size 30
@@ -184,10 +185,18 @@ defmodule Fil.Adapter.Zip.Entry do
     guess = @local_header_size + entry.local_guess
 
     with {:ok, bytes} <- Archive.read(archive, entry.offset, guess + skip + count),
-         {:ok, fields} <- local_fields(bytes) do
-      header = @local_header_size + fields
+         {:ok, fields} <- local_fields(bytes),
+         header = @local_header_size + fields,
+         :ok <- check_before_next(entry, header) do
       content_after(archive, bytes, {entry.offset, header}, skip, count)
     end
+  end
+
+  # `:next_offset` is where the next local header or the central directory starts (see `CentralDirectory`).
+  defp check_before_next(entry, header) do
+    if entry.offset + header + entry.compressed_size <= entry.next_offset,
+      do: :ok,
+      else: {:error, bad_entry(:local_header)}
   end
 
   # The content from the bytes read with the header, or read again when the local fields were longer than the guess.

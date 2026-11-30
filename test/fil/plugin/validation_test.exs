@@ -189,11 +189,31 @@ defmodule Fil.Plugin.ValidationTest do
       wildcard = validating(disk, content_types: ["image/*", "text/*"])
       assert reason(Fil.write(wildcard, "a.svg", svg)) == {:content_type, "image/svg+xml"}
       assert reason(Fil.write(wildcard, "a.txt", "<html>")) == {:content_type, "text/html"}
+      assert reason(Fil.write(wildcard, "a.js", "fetch('/x')")) == {:content_type, "text/javascript"}
+
+      for type <- ["text/x-javascript", "text/jscript", "text/javascript1.5", "text/xsl"] do
+        assert reason(Fil.write(wildcard, "a.txt", "x", content_type: type)) == {:content_type, type}
+      end
 
       named = validating(disk, content_types: ["image/svg+xml", "application/xml"])
       assert {:ok, _} = Fil.write(named, "a.svg", svg)
       assert {:ok, _} = Fil.write(named, "a.xml", ~s(<?xml version="1.0"?><feed/>), content_type: "text/xml")
       assert reason(Fil.write(named, "b.xml", xhtml)) == {:content_type, "text/html"}
+    end
+
+    test "a declared type is a single type, not a list", %{disk: disk} do
+      images = validating(disk, content_types: ["image/*"])
+      texts = validating(disk, content_types: ["text/*"])
+
+      for declared <- ["image/png, text/html", "image/png,text/html", "image/png; foo=bar, text/html"] do
+        assert reason(Fil.write(images, "a.png", "hi", content_type: declared)) == {:content_type, declared}
+      end
+
+      assert reason(Fil.write(texts, "a.txt", "hi", content_type: "text/plain, text/html")) ==
+               {:content_type, "text/plain, text/html"}
+
+      refute_received {:reached, _name, _size}
+      assert {:ok, _} = Fil.write(images, "a.png", @png, content_type: "image/png; foo=bar")
     end
 
     test "common types that browsers and MIME name differently are the same", %{disk: disk} do
@@ -370,6 +390,16 @@ defmodule Fil.Plugin.ValidationTest do
 
       assert {:error, %Fil.UnsupportedError{reason: {:unchecked, :max_size}}} =
                Fil.signed_upload(limited, "a.png")
+    end
+
+    test "presigned_uploads: :check_declared refuses a list of types" do
+      disk = s3(content_types: ["image/*"], presigned_uploads: :check_declared)
+
+      for declared <- ["image/png, text/html", "image/png,text/html", "image/png; foo=bar, text/html"] do
+        assert reason(Fil.signed_upload(disk, "a.png", content_type: declared)) == {:content_type, declared}
+      end
+
+      assert {:ok, _upload} = Fil.signed_upload(disk, "a.png", content_type: "image/png; foo=bar")
     end
 
     test "storage that doesn't bind the signed size and type is refused for the rules that need them" do

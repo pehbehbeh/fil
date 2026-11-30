@@ -483,6 +483,18 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "dir")
     end
 
+    test "longer than 1,024 bytes are left out", %{archives: archives} do
+      long = String.duplicate("a/", 512) <> "f.txt"
+      limit = String.duplicate("b", 1024)
+      bytes = ZipHelper.build([%{name: long, content: "long"}, %{name: limit, content: "limit"}])
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == [limit]
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, long)
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "a")
+    end
+
     test "that aren't UTF-8 are read as Latin-1, with the UTF-8 flag or without", %{archives: archives} do
       bytes =
         ZipHelper.build([
@@ -598,6 +610,25 @@ defmodule Fil.Adapter.ZipTest do
 
       assert {:error, %Fil.ChecksumMismatchError{reason: {:bad_entry, :local_header}}} = Fil.read(disk, "a.txt")
       assert {:ok, %Fil.Stat{size: 3}} = Fil.stat(disk, "a.txt")
+    end
+
+    test "with a local header that moves the content past the entry fail for that entry, also in parts",
+         %{archives: archives} do
+      bytes = ZipHelper.build([%{name: "a.txt", content: "abcdefgh"}, %{name: "b.txt", content: "secret"}])
+
+      # The extra field length of the first local header, which only shifts where the content starts: onto the next
+      # entry, into the central directory, past the end of the archive.
+      for extra_length <- [1, 43, 60_000] do
+        <<header::binary-size(28), _extra_length::16, rest::binary>> = bytes
+        disk = zip_disk(archives, <<header::binary, extra_length::16-little, rest::binary>>, "#{extra_length}.zip")
+        reason = {:bad_entry, :local_header}
+
+        assert {:error, %Fil.ChecksumMismatchError{reason: ^reason}} = Fil.read(disk, "a.txt", offset: 1, length: 7)
+        assert {:error, %Fil.ChecksumMismatchError{reason: ^reason}} = Fil.stream(disk, "a.txt", offset: 1, length: 7)
+        assert {:error, %Fil.ChecksumMismatchError{reason: ^reason}} = Fil.read(disk, "a.txt")
+        assert_raise Fil.ChecksumMismatchError, fn -> Fil.stream!(disk, "a.txt", offset: 1, length: 7) end
+        assert Fil.read(disk, "b.txt") == {:ok, "secret"}
+      end
     end
 
     test "whose central directory ends past the end record are damaged", %{archives: archives} do

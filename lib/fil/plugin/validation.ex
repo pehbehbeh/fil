@@ -84,9 +84,10 @@ defmodule Fil.Plugin.Validation do
   SVG and XML, so they can't pass as plain text. Text that starts like HTML counts as HTML, which also catches
   Markdown that starts with `<p>` or a comment. A type that's declared too has to match the content:
 
-    * the call's `content_type:` (the request's `content-type` on an upload through `Fil.Plug`) has to be allowed, and
-      the content has to be of that type. A GIF declared as `image/png` fails with
-      `{:content_type_mismatch, "image/png", "image/gif"}`. `application/octet-stream` counts as no type
+    * the call's `content_type:` (the request's `content-type` on an upload through `Fil.Plug`) has to be one allowed
+      type, not a list such as `image/png, text/html`, and the content has to be of that type. A GIF declared as
+      `image/png` fails with `{:content_type_mismatch, "image/png", "image/gif"}`. `application/octet-stream` counts as
+      no type
     * the extension's type, when [MIME](https://hex.pm/packages/mime) knows it, has to be allowed. So `x.html` fails
       even if its content is a PNG
     * content without a signature, such as CSV, JSON or plain text, is checked by its declared type, or else by its
@@ -100,8 +101,9 @@ defmodule Fil.Plugin.Validation do
   extension, such as a PNG renamed to `.jpg`, fails when its declared type comes from the extension, as it does in
   browsers.
 
-  HTML, SVG, XML and the `+xml` types are documents a browser renders and runs scripts in, also XML with an XHTML root
-  (detected as `text/html`) or a stylesheet. A wildcard such as `image/*` or `text/*` doesn't take them, so they have
+  HTML, SVG, XML, XSLT, the `+xml` types and `multipart/x-mixed-replace` are documents a browser renders and runs
+  scripts in, also XML with an XHTML root (detected as `text/html`) or a stylesheet. JavaScript runs from any page that
+  loads it with `<script src>`. A wildcard such as `image/*` or `text/*` doesn't take any of these types, so they have
   to be listed by name, and only for disks whose files are never served from your application's origin.
 
   A copy across disks writes without a `content_type:`, so content without a signature is checked by the destination's
@@ -254,6 +256,8 @@ defmodule Fil.Plugin.Validation do
 
   defp check_types(declared, extension_type, allowed) do
     cond do
+      # A list such as `image/png, text/html` would pass `image/*` by its first type, and browsers use the last.
+      declared && not (declared =~ ~r"\A[\w.+-]+/[\w.+-]+\z") -> {:error, {:content_type, declared}}
       declared && not allowed?(declared, allowed) -> {:error, {:content_type, declared}}
       extension_type && not allowed?(extension_type, allowed) -> {:error, {:content_type, extension_type}}
       true -> :ok
@@ -387,8 +391,15 @@ defmodule Fil.Plugin.Validation do
     end)
   end
 
-  # Types a browser renders as a document and runs scripts in. A wildcard doesn't take them, they're listed by name.
-  defp scripted?(type), do: type in ["text/html", "image/svg+xml", "application/xml"] or String.ends_with?(type, "+xml")
+  # Types a browser runs scripts in, as a document or a `<script src>`: the default `:active_types` of `Fil.Plug`, which
+  # is optional, so the list is repeated here. The JavaScript ones are every name of the WHATWG MIME Sniffing list,
+  # which browsers run even with `nosniff`.
+  @scripted ~w(text/html image/svg+xml application/xml text/xsl multipart/x-mixed-replace
+               application/ecmascript application/javascript application/x-ecmascript application/x-javascript
+               text/ecmascript text/javascript text/javascript1.0 text/javascript1.1 text/javascript1.2
+               text/javascript1.3 text/javascript1.4 text/javascript1.5 text/jscript text/livescript
+               text/x-ecmascript text/x-javascript)
+  defp scripted?(type), do: type in @scripted or String.ends_with?(type, "+xml")
 
   # A size the call declared, or the size of content in memory.
   defp declared_size(%Op{name: :write, content: content} = op) do
@@ -406,13 +417,23 @@ defmodule Fil.Plugin.Validation do
 
   # `application/octet-stream` is what clients send when they don't know the type.
   defp declared_type(op) do
-    with type when is_binary(type) <- Op.get_option(op, :content_type) do
-      case Magic.normalize(type) do
-        unknown when unknown in ["", "application/octet-stream"] -> nil
-        type -> type
-      end
+    with type when is_binary(type) <- Op.get_option(op, :content_type), do: normalize_declared(type)
+  end
+
+  # Normalizing cuts at the first `;`, which would drop a type listed after a parameter (`image/png; a=b, text/html`).
+  # A list stays as it was given, so it fails the check for a single type.
+  defp normalize_declared(type) do
+    if String.contains?(type, ",") do
+      type
+    else
+      type
+      |> Magic.normalize()
+      |> known_type()
     end
   end
+
+  defp known_type(unknown) when unknown in ["", "application/octet-stream"], do: nil
+  defp known_type(type), do: type
 
   defp extension_type(path) do
     extension = extension(path)

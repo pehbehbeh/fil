@@ -24,6 +24,7 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
   @local_header_size 30
   @zip64_extra 0x0001
   @timestamp_extra 0x5455
+  @max_name 1024
 
   @doc """
   The entries of the archive that are part of the disk, in the archive's order and the first of each name. An entry
@@ -36,8 +37,8 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
          tail_start = max(size - @tail_size, 0),
          {:ok, tail} <- Archive.read(archive, tail_start, size - tail_start),
          {:ok, directory, cd_offset} <- directory(archive, tail, tail_start),
-         {:ok, entries} <- entries(directory, cd_offset, []) do
-      {:ok, Enum.uniq_by(entries, &{&1.path, &1.type})}
+         {:ok, headers} <- entries(directory, cd_offset, []) do
+      {:ok, to_entries(headers, cd_offset)}
     end
   end
 
@@ -170,7 +171,7 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
     }
 
     with {:ok, header} <- header(fields, extras(extra, %{}), {time, date}, {cd_offset, name_length}) do
-      entries(rest, cd_offset, add_entry(acc, name, header))
+      entries(rest, cd_offset, [{name, header} | acc])
     end
   end
 
@@ -197,20 +198,39 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
 
   defp check_entry(_method, _size, _compressed_size, _end, _cd_offset), do: :ok
 
-  defp add_entry(acc, name, header) do
-    case disk_path(name) do
-      {:ok, path, type} -> [struct!(Entry, Map.merge(header, %{path: path, type: type})) | acc]
-      :error -> acc
-    end
+  # An entry's content has to end before the next local header, or before the central directory after the last one,
+  # because a part of a stored entry has no CRC-32: local fields longer than that space would move it onto bytes of
+  # another entry. Entries left out of the disk still count as the next one.
+  defp to_entries(headers, cd_offset) do
+    next_offsets = next_offsets(headers, cd_offset)
+
+    entries =
+      for {name, header} <- headers, {:ok, path, type} <- [disk_path(name)] do
+        fields = Map.merge(header, %{path: path, type: type, next_offset: Map.fetch!(next_offsets, header.offset)})
+        struct!(Entry, fields)
+      end
+
+    Enum.uniq_by(entries, &{&1.path, &1.type})
   end
 
-  defp disk_path(name) do
-    {path, type} =
-      name
-      |> decode_name()
-      |> split_slash()
+  # Each local header's offset with the offset that follows it, walked from the central directory backwards.
+  defp next_offsets(headers, cd_offset) do
+    {pairs, _first} =
+      headers
+      |> Enum.map(fn {_name, header} -> header.offset end)
+      |> Enum.uniq()
+      |> Enum.sort(:desc)
+      |> Enum.map_reduce(cd_offset, fn offset, next -> {{offset, next}, offset} end)
 
-    case Fil.Support.Path.normalize(path) do
+    Map.new(pairs)
+  end
+
+  # A name can be 64 KiB, and a deep one costs every recursive listing work for each of its parents.
+  defp disk_path(name) do
+    decoded = decode_name(name)
+    {path, type} = split_slash(decoded)
+
+    case byte_size(decoded) <= @max_name && Fil.Support.Path.normalize(path) do
       {:ok, ^path} when path != "." -> {:ok, path, type}
       _other -> :error
     end
