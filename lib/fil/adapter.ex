@@ -40,6 +40,10 @@ defmodule Fil.Adapter do
   or move is `c:cp/4` or `c:rename/4` with `if_exists: :error`. It fails with the destination's path and leaves both
   files as they were.
 
+  The disk root `"."` is a directory. `Fil` refuses it as a file, for a read, a write, `c:rm/3`, either side of
+  `c:cp/4` and `c:rename/4`, and URLs, with `Fil.InvalidPathError` (`:eisdir`), so an adapter never gets it there. On
+  an object store, its name is the bucket's or the prefix's own.
+
   `c:cp/4` and `c:rename/4` always get two different paths. `Fil` answers a copy or a move onto its own path with
   `c:stat/3`, also from another disk of the same storage: the file stays where it is, an exclusive call fails with
   `Fil.AlreadyExistsError`, and a missing file or a directory fails with `Fil.NotFoundError`. A copy keeps the content

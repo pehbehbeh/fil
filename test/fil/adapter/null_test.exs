@@ -111,9 +111,9 @@ defmodule Fil.Adapter.NullTest do
       refute Fil.dir?(disk, "reports")
     end
 
-    test "find no file at the root", %{disk: disk} do
-      assert {:error, %Fil.NotFoundError{op: :read, reason: :enoent}} = Fil.read(disk, ".")
-      assert {:error, %Fil.NotFoundError{op: :read, reason: :enoent}} = Fil.stream(disk, ".")
+    test "refuse the root, which is a directory", %{disk: disk} do
+      assert {:error, %Fil.InvalidPathError{op: :read, reason: :eisdir}} = Fil.read(disk, ".")
+      assert {:error, %Fil.InvalidPathError{op: :read, reason: :eisdir}} = Fil.stream(disk, ".")
     end
 
     test "see the root as an empty directory", %{disk: disk} do
@@ -143,9 +143,9 @@ defmodule Fil.Adapter.NullTest do
                Fil.rename(disk, "a.txt", "b.txt")
     end
 
-    test "find no source at the root", %{disk: disk} do
-      assert {:error, %Fil.NotFoundError{op: :cp, reason: :enoent}} = Fil.cp(disk, ".", "b.txt")
-      assert {:error, %Fil.NotFoundError{op: :rename, reason: :enoent}} = Fil.rename(disk, ".", "b.txt")
+    test "refuse the root as the source, which is a directory", %{disk: disk} do
+      assert {:error, %Fil.InvalidPathError{op: :cp, reason: :eisdir}} = Fil.cp(disk, ".", "b.txt")
+      assert {:error, %Fil.InvalidPathError{op: :rename, reason: :eisdir}} = Fil.rename(disk, ".", "b.txt")
     end
   end
 
