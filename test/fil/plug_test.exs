@@ -1433,6 +1433,17 @@ defmodule Fil.PlugTest.OneDisk do
       assert PlugHelper.public_request(:get, "/storage/%2E%2E/secret.txt", disk).status == 404
     end
 
+    test "a FIFO is a 404, and send_file returns the error", %{tmp_dir: tmp_dir, local: disk} do
+      {_output, 0} = System.cmd("mkfifo", [Path.join(tmp_dir, "pipe")], env: [])
+
+      assert PlugHelper.public_request(:head, "/storage/pipe", disk).status == 404
+
+      assert {:error, %Fil.NotFoundError{}} =
+               :get
+               |> conn("/pipe")
+               |> Fil.Plug.send_file(disk, "pipe")
+    end
+
     test "uploads still need a signed URL", %{tmp_dir: tmp_dir, memory: signing} do
       plain = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
 
