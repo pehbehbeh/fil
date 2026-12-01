@@ -5,7 +5,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     <!-- x-release-please-start-version -->
 
-        Mix.install([{:fil, "~> 0.4.0"}, {:kino, "~> 0.19"}])
+        Mix.install([{:fil, "~> 0.5.0"}, {:kino, "~> 0.19"}])
 
         disk = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
         Fil.Kino.browser(disk)
