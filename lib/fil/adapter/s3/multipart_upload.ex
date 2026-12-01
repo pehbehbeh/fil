@@ -64,11 +64,8 @@ defmodule Fil.Adapter.S3.MultipartUpload do
     # Copied parts use no memory, so they're large, and they stay equal in size for storages that need that.
     part_size = Parts.size(size, @copy_part_size, state.max_parts)
 
-    source_headers =
-      Enum.reject(
-        [{"x-amz-copy-source", source}, {"x-amz-copy-source-if-match", ObjectStore.header(head.headers, "etag")}],
-        &is_nil(elem(&1, 1))
-      )
+    etag = ObjectStore.header(head.headers, "etag")
+    source_headers = [{"x-amz-copy-source", source}, {"x-amz-copy-source-if-match", etag}]
 
     upload = %{key: key, guard: guard, id: nil, number: 0, parts: [], algorithm: nil, whole: nil}
     create_headers = [{"content-length", "0"} | kept_headers(head.headers)]
@@ -81,7 +78,6 @@ defmodule Fil.Adapter.S3.MultipartUpload do
     end)
   end
 
-  # The guard aborts the upload after an error or a raise, and leaves it after any other result.
   defp guarded(guard, fun) do
     result = fun.()
     UploadGuard.stop(guard, if(match?({:error, _error}, result), do: :abort, else: :done))
@@ -147,21 +143,24 @@ defmodule Fil.Adapter.S3.MultipartUpload do
     ObjectStore.retry_unavailable(
       fn ->
         case Client.request(state, :put, upload.key, params: params, headers: headers, body: part) do
-          {:ok, %{status: 200} = response} -> etag(response.headers)
-          {:ok, response} -> {:error, Client.error(response)}
-          {:error, reason} -> {:error, reason}
+          {:ok, %{status: 200} = response} ->
+            response.headers
+            |> ObjectStore.header("etag")
+            |> etag()
+
+          {:ok, response} ->
+            {:error, Client.error(response)}
+
+          {:error, reason} ->
+            {:error, reason}
         end
       end,
       state.retry_delay
     )
   end
 
-  defp etag(headers) do
-    case ObjectStore.header(headers, "etag") do
-      nil -> {:error, %Fil.UnknownError{reason: :missing_etag}}
-      etag -> {:ok, etag}
-    end
-  end
+  defp etag(etag) when etag in [nil, ""], do: {:error, %Fil.UnknownError{reason: :missing_etag}}
+  defp etag(etag), do: {:ok, etag}
 
   defp kept_headers(headers) do
     for {name, [value | _rest]} <- headers,
@@ -183,30 +182,34 @@ defmodule Fil.Adapter.S3.MultipartUpload do
   end
 
   # Like a part that's sent, a copied part is invisible until the upload completes, so it's copied once more after a
-  # `Fil.UnavailableError`. The ETag is in the body, which may be an `<Error>` despite the `200`.
+  # `Fil.UnavailableError`.
   defp copy_part(state, upload, headers) do
     number = upload.number + 1
     params = [{"partNumber", number}, {"uploadId", upload.id}]
 
     result =
-      ObjectStore.retry_unavailable(
-        fn ->
-          case Client.request(state, :put, upload.key, params: params, headers: headers) do
-            {:ok, %{status: 200} = response} -> copied_etag(response)
-            {:ok, response} -> {:error, Client.error(response)}
-            {:error, reason} -> {:error, reason}
-          end
-        end,
-        state.retry_delay
-      )
+      ObjectStore.retry_unavailable(fn -> send_copy_part(state, upload.key, params, headers) end, state.retry_delay)
 
     case result do
       {:ok, etag} -> {:ok, %{upload | number: number, parts: [{number, etag, nil} | upload.parts]}}
-      # The source no longer has the ETag it had when the copy began.
-      {:error, %Fil.AlreadyExistsError{}} -> {:error, %Fil.ConflictError{reason: :source_changed}}
-      {:error, error} -> {:error, error}
+      {:error, error} -> {:error, source_changed(error)}
     end
   end
+
+  # The ETag is in the body, which may be an `<Error>` despite the `200`.
+  defp send_copy_part(state, key, params, headers) do
+    case Client.request(state, :put, key, params: params, headers: headers) do
+      {:ok, %{status: 200} = response} -> copied_etag(response)
+      {:ok, response} -> {:error, Client.error(response)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The source no longer has the ETag it had when the copy began.
+  defp source_changed(%Fil.AlreadyExistsError{reason: reason})
+       when reason in ["PreconditionFailed", {:http_status, 412}], do: %Fil.ConflictError{reason: :source_changed}
+
+  defp source_changed(error), do: error
 
   defp copied_etag(response) do
     with {:ok, result} <- ObjectStore.parse_xml(response.body) do
@@ -217,13 +220,10 @@ defmodule Fil.Adapter.S3.MultipartUpload do
         result ->
           result
           |> XML.text("ETag")
-          |> etag_text()
+          |> etag()
       end
     end
   end
-
-  defp etag_text(etag) when etag in [nil, ""], do: {:error, %Fil.UnknownError{reason: :missing_etag}}
-  defp etag_text(etag), do: {:ok, etag}
 
   # `if_exists: :error` can only be checked here: S3 takes `If-None-Match` on the completion, and not before.
   defp complete_upload(state, upload, opts) do

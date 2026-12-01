@@ -1514,7 +1514,6 @@ defmodule Fil.Adapter.S3Test do
       end
     end
 
-    # `Req.Test` takes `content-encoding` off the requests it decompresses, so this test answers them itself.
     test "the upload keeps the content type, the metadata and the content headers of the source" do
       disk = disk(req_options: [adapter: LargeCopy])
       assert {:ok, _} = Fil.cp(disk, "a.bin", "copy.bin")
@@ -1583,7 +1582,7 @@ defmodule Fil.Adapter.S3Test do
       assert ["PUT", "HEAD", "POST", "PUT", "DELETE"] == Enum.map(requests(), & &1.method)
     end
 
-    test "a refused copy of a source of 5 GiB or less returns the error, and a missing source is not found" do
+    test "a refused copy of a source of 5 GiB or less or without an ETag fails, and a missing source is not found" do
       head = response(200, "", [{"content-length", Integer.to_string(5 * 1024 ** 3)}])
       stub([response(400, error_xml("InvalidRequest")), head])
 
@@ -1592,6 +1591,11 @@ defmodule Fil.Adapter.S3Test do
       stub([response(400, error_xml("EntityTooLarge")), head])
 
       assert {:error, %Fil.InvalidContentError{reason: "EntityTooLarge"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      without_etag = response(200, "", [{"content-length", Integer.to_string(@large)}])
+      stub([response(400, error_xml("InvalidRequest")), without_etag])
+
+      assert {:error, %Fil.UnknownError{reason: "InvalidRequest"}} = Fil.cp(disk(), "a.bin", "copy.bin")
 
       stub([response(400, error_xml("InvalidRequest")), response(404)])
 
@@ -2406,7 +2410,6 @@ defmodule Fil.Adapter.S3Test do
     response(200, ~s(<CopyPartResult><ETag>"#{etag}"</ETag></CopyPartResult>))
   end
 
-  # The first and the last byte of an UploadPartCopy's `x-amz-copy-source-range`.
   defp copied_range(request) do
     ["bytes=" <> first, last] =
       request

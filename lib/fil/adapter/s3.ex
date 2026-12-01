@@ -172,7 +172,7 @@ defmodule Fil.Adapter.S3 do
     * Copying a directory returns a `Fil.NotFoundError`.
     * A file over 5 GiB, the largest CopyObject, is copied in parts. See [Copies over 5 GiB](#module-copies-over-5-gib).
     * A copy of a file uploaded in parts gets a new checksum of the whole file, and doesn't keep the one of the parts.
-      That holds up to 5 GiB: a copy in parts gets a composite checksum.
+      That holds up to 5 GiB, see [Copies over 5 GiB](#module-copies-over-5-gib) for larger ones.
 
   ### `Fil.rename/4`
 
@@ -246,6 +246,19 @@ defmodule Fil.Adapter.S3 do
   and the creation and the abort run in a process of their own (see
   [HTTP requests in `Fil.Telemetry`](Fil.Telemetry.html#module-http-requests)).
 
+  #### Checksums
+
+  `checksum: :crc32` covers the whole file, however it's uploaded. Each part is sent with its CRC32, and the completion
+  with the CRC32 of all of the content (`FULL_OBJECT`), which S3 checks and stores as it does for a PutObject.
+
+  S3 can't compute a SHA-1 or SHA-256 over an upload in parts. With `:sha1` or `:sha256`, each part is sent with its
+  checksum, which S3 checks, and S3 stores a composite checksum: the checksum of the parts' checksums, followed by `-`
+  and the number of parts. `Fil.stat/3` returns `nil` for it, because it isn't the checksum of the file.
+  `verify_checksum: true` asks for the size of the first part (a HeadObject with `partNumber=1`), checksums the content
+  part by part and compares the result. That works for uploads whose parts all have one size but the last, as `Fil`'s
+  and those of AWS's tools do. Other objects, and objects on a server that ignores `partNumber` (RustFS 1.0.0 does),
+  are read without a check. Use `:crc32` for large streams if you need the checksum of the file later.
+
   ### Copies over 5 GiB
 
   A CopyObject copies at most 5 GiB. AWS refuses a larger one with `400 InvalidRequest`, and other servers may answer
@@ -264,20 +277,8 @@ defmodule Fil.Adapter.S3 do
       fails only after the parts are copied
 
   A failed copy aborts the upload, as a failed upload in parts does. The copy's ETag ends in `-` and the number of
-  parts, and its checksum is composite (see [Checksums](#module-checksums)).
-
-  #### Checksums
-
-  `checksum: :crc32` covers the whole file, however it's uploaded. Each part is sent with its CRC32, and the completion
-  with the CRC32 of all of the content (`FULL_OBJECT`), which S3 checks and stores as it does for a PutObject.
-
-  S3 can't compute a SHA-1 or SHA-256 over an upload in parts. With `:sha1` or `:sha256`, each part is sent with its
-  checksum, which S3 checks, and S3 stores a composite checksum: the checksum of the parts' checksums, followed by `-`
-  and the number of parts. `Fil.stat/3` returns `nil` for it, because it isn't the checksum of the file.
-  `verify_checksum: true` asks for the size of the first part (a HeadObject with `partNumber=1`), checksums the content
-  part by part and compares the result. That works for uploads whose parts all have one size but the last, as `Fil`'s
-  and those of AWS's tools do. Other objects, and objects on a server that ignores `partNumber` (RustFS 1.0.0 does),
-  are read without a check. Use `:crc32` for large streams if you need the checksum of the file later.
+  parts, and the copy doesn't keep the checksum of the source. A source without an ETag isn't copied in parts, and the
+  copy returns the error of the CopyObject.
 
   ### Files a browser runs
 
@@ -343,7 +344,7 @@ defmodule Fil.Adapter.S3 do
   | `SlowDown`, `OperationAborted`, `InternalError`, `ServiceUnavailable` | `Fil.UnavailableError` |
   | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing or upload ID | `Fil.UnavailableError` |
-  | an uploaded part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
+  | an uploaded or copied part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
   | anything else, such as an unmapped code inside the `200` of a CopyObject or a completion | `Fil.UnknownError` |
 
   `region` comes from the `x-amz-bucket-region` header, or else from the `<Region>` of the error body. These responses
@@ -741,10 +742,12 @@ defmodule Fil.Adapter.S3 do
     end
   end
 
+  # Without an ETag, a source that changes during a copy in parts would go unnoticed.
   defp copy_large(state, src, dest, head, error, opts) do
     size = ObjectStore.content_length(head)
+    etag = ObjectStore.header(head.headers, "etag")
 
-    if is_integer(size) and size > @max_put do
+    if is_integer(size) and size > @max_put and etag != nil do
       MultipartUpload.copy(state, Client.copy_source(state, src), ObjectStore.key(state, dest), head, opts)
     else
       {:error, error}
