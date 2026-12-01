@@ -28,6 +28,6 @@ defmodule Fil.Support.DownloadTest do
                into: Download.into(relay, nil)
              )
 
-    assert byte_size(body) <= 256 * 1024
+    assert byte_size(body) == 256 * 1024
   end
 end
