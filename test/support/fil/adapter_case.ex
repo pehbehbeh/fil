@@ -1034,7 +1034,7 @@ defmodule Fil.AdapterCase do
         assert Fil.dir?(disk, ".")
       end
 
-      test "the root is a directory, so reading, writing, removing, copying or moving it as a file is :eisdir",
+      test "the root is a directory, so reading, writing, removing, copying, moving or signing it as a file is :eisdir",
            %{disk: disk} do
         assert {:ok, _} = Fil.write(disk, "a.txt", "a")
 
@@ -1046,7 +1046,10 @@ defmodule Fil.AdapterCase do
               Fil.cp(disk, "a.txt", "."),
               Fil.rename(disk, "a.txt", "."),
               Fil.cp(disk, ".", "b.txt"),
-              Fil.rename(disk, ".", "b.txt")
+              Fil.rename(disk, ".", "b.txt"),
+              Fil.url(disk, "."),
+              Fil.signed_url(disk, "."),
+              Fil.signed_upload(disk, ".")
             ] do
           assert {:error, %Fil.InvalidPathError{reason: :eisdir, path: "."}} = result
         end

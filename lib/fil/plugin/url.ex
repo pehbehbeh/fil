@@ -191,9 +191,12 @@ defmodule Fil.Plugin.URL do
   end
 
   # An earlier plugin may have rewritten the path, so it's checked again, like `Fil` does before the adapter.
+  # The plugin answers before the adapter, so it refuses the root as `Fil.Op` does (see `Fil.Adapter`).
   defp normalize(path) do
-    with {:error, :ebadpath} <- Fil.Support.Path.normalize(path) do
-      {:error, %Fil.InvalidPathError{reason: :ebadpath}}
+    case Fil.Support.Path.normalize(path) do
+      {:ok, "."} -> {:error, %Fil.InvalidPathError{reason: :eisdir, path: "."}}
+      {:ok, path} -> {:ok, path}
+      {:error, :ebadpath} -> {:error, %Fil.InvalidPathError{reason: :ebadpath}}
     end
   end
 
