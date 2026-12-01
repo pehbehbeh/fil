@@ -396,6 +396,17 @@ defmodule Fil.Adapter.LocalTest do
       assert {:error, %Fil.NotFoundError{reason: :enoent}} = Fil.stat(disk, "pipe")
       refute Fil.exists?(disk, "pipe")
       assert Fil.ls(disk, ".") == {:ok, []}
+
+      # Opening a FIFO waits for a writer, and `File.read/1` and `File.cp/2` wait in the VM's file server.
+      for call <- [
+            fn -> Fil.read(disk, "pipe") end,
+            fn -> Fil.read(disk, "pipe", offset: 1, length: 2) end,
+            fn -> Fil.stream(disk, "pipe") end,
+            fn -> Fil.cp(disk, "pipe", "copy") end,
+            fn -> Fil.cp(disk, "pipe", "copy", if_exists: :error) end
+          ] do
+        assert {:error, %Fil.NotFoundError{reason: :enoent}} = without_waiting(call, Path.join(root, "pipe"))
+      end
     end
   end
 
@@ -493,6 +504,23 @@ defmodule Fil.Adapter.LocalTest do
 
       assert {:ok, %File.Stat{type: :symlink}} = File.lstat(current)
       assert File.ls!(target) == []
+    end
+  end
+
+  # Runs `call` with a timeout. If it waits on the FIFO, a writer opens it, so the call returns and the VM's file server
+  # is free again for the other tests.
+  defp without_waiting(call, fifo) do
+    task = Task.async(call)
+
+    case Task.yield(task, 1_000) do
+      {:ok, result} ->
+        result
+
+      nil ->
+        {:ok, writer} = :file.open(fifo, [:write, :raw])
+        :ok = :file.close(writer)
+        Task.shutdown(task, :brutal_kill)
+        flunk("waited on the FIFO")
     end
   end
 end

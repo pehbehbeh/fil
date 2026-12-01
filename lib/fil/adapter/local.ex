@@ -33,8 +33,8 @@ defmodule Fil.Adapter.Local do
 
     * Uses `File.read/1`, or `:file.pread/3` to read only the part that `offset:` and `length:` ask for.
     * Reading a directory returns a `Fil.InvalidPathError`.
-    * Reading a FIFO waits until another process opens it for writing, although `Fil.stat/3` doesn't find it.
-      `Fil.stream/3` waits the same way.
+    * A FIFO, a socket or a device file is missing, as for `Fil.stat/3`, because opening a FIFO would wait for a
+      writer. The same goes for `Fil.stream/3` and the source of `Fil.cp/4`.
     * Ignores `verify_checksum: true`, because the filesystem stores no checksums.
 
   ### `Fil.stream/3`
@@ -219,7 +219,9 @@ defmodule Fil.Adapter.Local do
   end
 
   defp read_file(state, path, nil) do
-    with {:ok, full} <- full_path(state, path), do: missing(File.read(full))
+    with {:ok, full} <- full_path(state, path),
+         :ok <- check_openable(full),
+         do: missing(File.read(full))
   end
 
   # Only the range is read, with one `:file.pread/3`.
@@ -257,7 +259,16 @@ defmodule Fil.Adapter.Local do
     end
   end
 
-  defp open_read(full), do: missing(:file.open(full, [:read, :raw, :binary]))
+  defp open_read(full) do
+    with :ok <- check_openable(full), do: missing(:file.open(full, [:read, :raw, :binary]))
+  end
+
+  # Opening a FIFO waits for a writer, and `File.read/1` and `File.cp/2` wait in the VM's file server, which holds up
+  # every other file call meanwhile. So reads and copies refuse what `stat` doesn't find, and a directory goes on to
+  # fail with `:eisdir`.
+  defp check_openable(full) do
+    with {:ok, stat} <- missing(File.stat(full)), {:ok, _stat} <- file_or_directory(stat), do: :ok
+  end
 
   defp open_read!(full) do
     case open_read(full) do
@@ -403,8 +414,13 @@ defmodule Fil.Adapter.Local do
   # hard-linked into place.
   defp copy(state, src, dest, opts) do
     case Keyword.get(opts, :if_exists, :overwrite) do
-      :overwrite -> transfer(&File.cp/2, state, src, dest)
-      :error -> copy_new(state, src, dest, opts)
+      :overwrite ->
+        with {:ok, from} <- full_path(state, src),
+             :ok <- check_openable(from),
+             do: transfer(&File.cp/2, state, src, dest)
+
+      :error ->
+        copy_new(state, src, dest, opts)
     end
   end
 
