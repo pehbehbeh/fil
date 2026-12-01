@@ -188,6 +188,19 @@ defmodule Fil.Adapter.LocalTest do
              |> File.ls!() == ["x.txt"]
     end
 
+    test "over a file keep its permissions, like File.write/2", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "secret.txt", "old")
+
+      secret = Path.join(tmp_dir, "primary/secret.txt")
+      File.chmod!(secret, 0o600)
+
+      for content <- ["new", Stream.map(["streamed"], & &1)] do
+        assert {:ok, _} = Fil.write(disk, "secret.txt", content)
+        assert %File.Stat{mode: mode} = File.stat!(secret)
+        assert Bitwise.band(mode, 0o7777) == 0o600
+      end
+    end
+
     test "copies and moves that fail remove the directories they created", %{disk: disk, tmp_dir: tmp_dir} do
       assert {:ok, _} = Fil.write(disk, "kept/x.txt", "x")
 

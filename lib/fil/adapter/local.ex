@@ -46,6 +46,7 @@ defmodule Fil.Adapter.Local do
 
     * Writes the content (in memory or a stream) to a temporary file in the destination directory, named `.fil-` and a
       unique suffix, then moves it into place with `File.rename/2`. Readers never see a partial file.
+    * Writing over a file keeps its permissions, as `File.write/2` does. A new file gets the default ones.
     * A failed write leaves nothing behind and removes the directories it created. So does a writer that's killed,
       within the limits in [Interrupted writes](#module-interrupted-writes).
     * With `if_exists: :error`, hard-links the temporary file to the destination instead, which fails if the destination
@@ -303,10 +304,21 @@ defmodule Fil.Adapter.Local do
   defp write_file(state, path, content, opts) do
     chunks = if is_binary(content) or is_list(content), do: [content], else: content
 
-    put_file(state, path, fn _tmp, io -> write_chunks(io, chunks) end, opts)
+    put_file(state, path, &write_new(&1, &2, &3, chunks), opts)
   end
 
-  # `fill` gets the temporary file's path and its open handle, and writes the content into it.
+  # `File.write/2` writes into the existing file, which keeps its permissions. The temporary file that replaces it
+  # would have the default ones, so a file only its owner could read would become readable to others.
+  defp write_new(tmp, io, full, chunks) do
+    with :ok <- write_chunks(io, chunks) do
+      case File.stat(full) do
+        {:ok, %File.Stat{type: :regular, mode: mode}} -> File.chmod(tmp, Bitwise.band(mode, 0o7777))
+        _missing_or_other -> :ok
+      end
+    end
+  end
+
+  # `fill` gets the temporary file's path, its open handle and the destination, and writes the content into it.
   defp put_file(state, path, fill, opts) do
     with {:ok, full} <- full_path(state, path) do
       tmp = tmp_path(full)
@@ -365,7 +377,7 @@ defmodule Fil.Adapter.Local do
   end
 
   defp place(tmp, io, full, fill, opts) do
-    with :ok <- write_tmp(tmp, io, fill) do
+    with :ok <- write_tmp(tmp, io, full, fill) do
       case Keyword.get(opts, :if_exists, :overwrite) do
         :overwrite ->
           File.rename(tmp, full)
@@ -418,7 +430,7 @@ defmodule Fil.Adapter.Local do
          {:ok, io} <- open_read(from) do
       try do
         state
-        |> put_file(dest, &copy_into(&1, &2, io), opts)
+        |> put_file(dest, fn tmp, tmp_io, _full -> copy_into(tmp, tmp_io, io) end, opts)
         |> at_dest(dest)
       after
         :file.close(io)
@@ -705,10 +717,10 @@ defmodule Fil.Adapter.Local do
   ## Writing
   ## ------------------------------------------------------------------
 
-  defp write_tmp(tmp, io, fill) do
+  defp write_tmp(tmp, io, full, fill) do
     result =
       try do
-        fill.(tmp, io)
+        fill.(tmp, io, full)
       catch
         kind, reason ->
           _ = :file.close(io)
