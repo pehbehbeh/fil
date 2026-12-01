@@ -137,9 +137,10 @@ defmodule Fil.Adapter.Local do
   | a missing file or directory, or a path through a file (`report.txt/x`) | `Fil.NotFoundError` | `:enoent` |
   | a FIFO, a socket or a device file | `Fil.NotFoundError` | `:enoent` |
   | missing permissions, a read-only filesystem | `Fil.AccessDeniedError` | `:eacces`, `:eperm`, `:erofs` |
-  | reading, copying, deleting or replacing a directory | `Fil.InvalidPathError` | `:eisdir` |
+  | reading, copying or deleting a directory, or putting a file in its place | `Fil.InvalidPathError` | `:eisdir` |
   | writing, copying or moving under a file, or moving a directory onto one | `Fil.InvalidPathError` | `:enotdir` |
   | moving a directory into itself | `Fil.InvalidPathError` | `:einval` |
+  | moving a directory onto a directory with files in it | `Fil.AlreadyExistsError` | `:eexist` |
   | a name that's too long, a symlink loop | `Fil.InvalidPathError` | `:enametoolong`, `:eloop` |
   | a path that resolves outside the root | `Fil.InvalidPathError` | `:ebadpath` |
   | an exclusive create finding the file already there | `Fil.AlreadyExistsError` | `:eexist` |
@@ -513,9 +514,12 @@ defmodule Fil.Adapter.Local do
   end
 
   # A copy or move that fails because the destination exists, is a directory or is under a file has the destination's
-  # path. `:einval` is a directory moved into itself, which `File.rename/2` refuses.
+  # path. `:einval` is a directory moved into itself, which `File.rename/2` refuses. A directory with files in it is
+  # `:eexist` on Linux and `:enotempty` on macOS.
   defp at_dest({:error, reason}, dest) when reason in [:eexist, :eisdir, :enotdir],
     do: {:error, %{to_struct(reason) | path: dest}}
+
+  defp at_dest({:error, :enotempty}, dest), do: at_dest({:error, :eexist}, dest)
 
   defp at_dest({:error, :einval}, dest), do: {:error, %Fil.InvalidPathError{reason: :einval, path: dest}}
 

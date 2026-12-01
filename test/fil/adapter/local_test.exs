@@ -494,6 +494,16 @@ defmodule Fil.Adapter.LocalTest do
              |> Path.join("primary/dir")
              |> File.ls!() == ["file.txt"]
     end
+
+    test "a move of a directory onto a directory with files is :eexist on the destination", %{disk: disk} do
+      assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
+      assert {:ok, _} = Fil.write(disk, "full/other.txt", "other")
+
+      assert {:error, %Fil.AlreadyExistsError{reason: :eexist, path: "full"}} = Fil.rename(disk, "dir", "full")
+
+      assert Fil.read(disk, "dir/file.txt") == {:ok, "content"}
+      assert Fil.read(disk, "full/other.txt") == {:ok, "other"}
+    end
   end
 
   describe "rm/1" do
