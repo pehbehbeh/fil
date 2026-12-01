@@ -636,6 +636,24 @@ defmodule Fil.LiveViewTest.OneDisk do
       assert log =~ "0b2e8b8e.png"
     end
 
+    test "gives a meta of its own to an upload Fil.Plugin.Validation refuses, without logging it", %{disk: disk} do
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 3, upload_config: :avatar}
+
+      validated =
+        disk
+        |> Fil.Plugin.Validation.attach(max_size: 2)
+        |> URL.attach(base_url: @base_url, secret: "secret")
+
+      assert {{:error, meta, _socket}, log} =
+               with_log(fn -> Fil.LiveView.external(validated).(entry, LiveViewHelper.socket()) end)
+
+      assert meta == %{reason: :too_large, max_size: 2}
+      refute log =~ "Fil.LiveView.external/2"
+
+      assert Fil.LiveView.upload_error({:external_metadata_failure, meta}) ==
+               {"The file is larger than %{max}", max: "2 B", max_file_size: 2}
+    end
+
     test "raises for bad options", %{disk: disk} do
       assert_raise NimbleOptions.ValidationError, fn -> Fil.LiveView.external(disk, expires_in: 0) end
       assert_raise NimbleOptions.ValidationError, fn -> Fil.LiveView.external(disk, max_file_size: 1) end
