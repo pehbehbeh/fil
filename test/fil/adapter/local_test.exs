@@ -460,6 +460,50 @@ defmodule Fil.Adapter.LocalTest do
       assert {:error, %Fil.InvalidPathError{reason: :enotdir, path: "file.txt/copy.txt"}} =
                Fil.cp(disk, "file.txt", "file.txt/copy.txt")
     end
+
+    test "a move of a file onto a directory is :eisdir on the destination", %{disk: disk} do
+      assert {:ok, _} = Fil.write(disk, "source.txt", "source")
+      assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
+
+      assert {:error, %Fil.InvalidPathError{reason: :eisdir, path: "dir"}} = Fil.rename(disk, "source.txt", "dir")
+
+      assert Fil.read(disk, "source.txt") == {:ok, "source"}
+      assert Fil.read(disk, "dir/file.txt") == {:ok, "content"}
+    end
+
+    test "a move of a directory onto a file is :enotdir on the destination", %{disk: disk} do
+      assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
+      assert {:ok, _} = Fil.write(disk, "taken.txt", "taken")
+
+      assert {:error, %Fil.InvalidPathError{reason: :enotdir, path: "taken.txt"}} =
+               Fil.rename(disk, "dir", "taken.txt")
+
+      assert Fil.read(disk, "dir/file.txt") == {:ok, "content"}
+      assert Fil.read(disk, "taken.txt") == {:ok, "taken"}
+    end
+
+    test "a move of a directory into itself is :einval on the destination", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
+
+      for if_exists <- [:overwrite, :error] do
+        assert {:error, %Fil.InvalidPathError{reason: :einval, path: "dir/new/sub"}} =
+                 Fil.rename(disk, "dir", "dir/new/sub", if_exists: if_exists)
+      end
+
+      assert tmp_dir
+             |> Path.join("primary/dir")
+             |> File.ls!() == ["file.txt"]
+    end
+
+    test "a move of a directory onto a directory with files is :eexist on the destination", %{disk: disk} do
+      assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
+      assert {:ok, _} = Fil.write(disk, "full/other.txt", "other")
+
+      assert {:error, %Fil.AlreadyExistsError{reason: :eexist, path: "full"}} = Fil.rename(disk, "dir", "full")
+
+      assert Fil.read(disk, "dir/file.txt") == {:ok, "content"}
+      assert Fil.read(disk, "full/other.txt") == {:ok, "other"}
+    end
   end
 
   describe "rm/1" do

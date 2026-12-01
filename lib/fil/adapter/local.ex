@@ -137,8 +137,10 @@ defmodule Fil.Adapter.Local do
   | a missing file or directory, or a path through a file (`report.txt/x`) | `Fil.NotFoundError` | `:enoent` |
   | a FIFO, a socket or a device file | `Fil.NotFoundError` | `:enoent` |
   | missing permissions, a read-only filesystem | `Fil.AccessDeniedError` | `:eacces`, `:eperm`, `:erofs` |
-  | reading, copying or deleting a directory, or writing over one | `Fil.InvalidPathError` | `:eisdir` |
-  | writing, copying or renaming to a path under a file | `Fil.InvalidPathError` | `:enotdir` |
+  | reading, copying or deleting a directory, or putting a file in its place | `Fil.InvalidPathError` | `:eisdir` |
+  | writing, copying or moving under a file, or moving a directory onto one | `Fil.InvalidPathError` | `:enotdir` |
+  | moving a directory into itself | `Fil.InvalidPathError` | `:einval` |
+  | moving a directory onto a directory with files in it | `Fil.AlreadyExistsError` | `:eexist` |
   | a name that's too long, a symlink loop | `Fil.InvalidPathError` | `:enametoolong`, `:eloop` |
   | a path that resolves outside the root | `Fil.InvalidPathError` | `:ebadpath` |
   | an exclusive create finding the file already there | `Fil.AlreadyExistsError` | `:eexist` |
@@ -434,14 +436,11 @@ defmodule Fil.Adapter.Local do
   end
 
   defp move(state, src, dest, opts) do
-    case Keyword.get(opts, :if_exists, :overwrite) do
-      :overwrite ->
-        transfer(&File.rename/2, state, src, dest)
+    fun = if Keyword.get(opts, :if_exists, :overwrite) == :error, do: &move_new/2, else: &File.rename/2
 
-      :error ->
-        result = transfer(&move_new/2, state, src, dest)
-        at_dest(result, dest)
-    end
+    fun
+    |> transfer(state, src, dest)
+    |> at_dest(dest)
   end
 
   # A hard link claims the destination only if it doesn't exist, and removing the source then completes the move.
@@ -514,10 +513,15 @@ defmodule Fil.Adapter.Local do
     with {:ok, %File.Stat{major_device: device, inode: inode}} <- File.lstat(full), do: {:ok, {device, inode}}
   end
 
-  # An exclusive copy or move that fails because the destination exists, is a directory or is under a file has the
-  # destination's path.
+  # A copy or move that fails because the destination exists, is a directory or is under a file has the destination's
+  # path. `:einval` is a directory moved into itself, which `File.rename/2` refuses. A directory with files in it is
+  # `:eexist` on Linux and `:enotempty` on macOS.
   defp at_dest({:error, reason}, dest) when reason in [:eexist, :eisdir, :enotdir],
     do: {:error, %{to_struct(reason) | path: dest}}
+
+  defp at_dest({:error, :enotempty}, dest), do: at_dest({:error, :eexist}, dest)
+
+  defp at_dest({:error, :einval}, dest), do: {:error, %Fil.InvalidPathError{reason: :einval, path: dest}}
 
   defp at_dest(result, _dest), do: result
 
@@ -546,7 +550,7 @@ defmodule Fil.Adapter.Local do
           transfer_to(fun, paths, created, :no_retry)
         else
           result
-          |> missing()
+          |> missing(from)
           |> undo_parents(created)
         end
 
@@ -684,10 +688,14 @@ defmodule Fil.Adapter.Local do
   end
 
   # A path through a file (`report.txt/x`) is `:enotdir` to the filesystem, but that file doesn't exist, which
-  # is what an object store says too. `cp/4` and `rename/4` call it after `make_dirs/2`, so there it can only be the
-  # source, and a destination under a file stays `:enotdir`.
+  # is what an object store says too.
   defp missing({:error, :enotdir}), do: {:error, :enoent}
   defp missing(result), do: result
+
+  # `rename/4` calls it after `make_dirs/2`, so a destination under a file has already failed. A source that's a
+  # directory exists, so its `:enotdir` is a destination that's a file, and stays `:enotdir`.
+  defp missing({:error, :enotdir} = error, from), do: if(File.dir?(from), do: error, else: missing(error))
+  defp missing(result, _from), do: result
 
   # Deleting a directory is `:eperm` on macOS and Linux, and an exclusive create on one is `:eexist`. This runs before
   # `to_struct/1`, so a directory is an invalid path, not denied access.
