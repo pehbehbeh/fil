@@ -9,6 +9,8 @@ defmodule Fil.Support.ObjectStore do
   # container root, otherwise the root with a trailing slash. Paths are relative to the disk root, names to the bucket.
 
   alias Fil.Stat
+  alias Fil.Support.Content
+  alias Fil.Support.Timestamps
   alias Fil.Support.XML
 
   ## ------------------------------------------------------------------
@@ -233,8 +235,80 @@ defmodule Fil.Support.ObjectStore do
   end
 
   ## ------------------------------------------------------------------
+  ## Writes
+  ## ------------------------------------------------------------------
+
+  @doc """
+  How `c:Fil.Adapter.write/4` sends `content`: content in memory up to `max_put` bytes is one request (`:put`), and so
+  is a stream of known size up to `max_put` without a checksum, sent as it's read (`:put_stream`). Anything else is
+  uploaded in parts, with content in memory as one binary. A size over `max_object` (`nil` for no limit) is refused
+  before the stream is read.
+  """
+  @spec route(iodata() | Enumerable.t(), keyword(), pos_integer(), pos_integer() | nil) ::
+          :put | :put_stream | {:parts, Enumerable.t(), non_neg_integer() | nil} | :too_large
+  def route(content, opts, max_put, max_object) do
+    if Content.iodata?(content) do
+      content
+      |> IO.iodata_length()
+      |> route_iodata(content, max_put, max_object)
+    else
+      route_stream(content, opts[:size], opts[:checksum], max_put, max_object)
+    end
+  end
+
+  defp route_iodata(size, _content, _max_put, max_object) when is_integer(max_object) and size > max_object,
+    do: :too_large
+
+  defp route_iodata(size, content, max_put, _max_object) when size > max_put,
+    do: {:parts, [IO.iodata_to_binary(content)], size}
+
+  defp route_iodata(_size, _content, _max_put, _max_object), do: :put
+
+  defp route_stream(_stream, size, _checksum, _max_put, max_object)
+       when is_integer(size) and is_integer(max_object) and size > max_object, do: :too_large
+
+  defp route_stream(_stream, size, nil, max_put, _max_object) when is_integer(size) and size <= max_put, do: :put_stream
+  defp route_stream(stream, size, _checksum, _max_put, _max_object), do: {:parts, stream, size}
+
+  @doc "The header `name` for `content_type:`."
+  @spec content_type_header(String.t(), keyword()) :: [{String.t(), String.t()}]
+  def content_type_header(name, opts) do
+    case Keyword.get(opts, :content_type) do
+      nil -> []
+      content_type -> [{name, content_type}]
+    end
+  end
+
+  ## ------------------------------------------------------------------
   ## Requests and responses
   ## ------------------------------------------------------------------
+
+  @doc "The header `name` for a `Fil.Support.ByteRange` range."
+  @spec range_header(String.t(), {non_neg_integer(), non_neg_integer() | nil}) :: {String.t(), String.t()}
+  def range_header(name, {offset, nil}), do: {name, "bytes=#{offset}-"}
+  def range_header(name, {offset, length}), do: {name, "bytes=#{offset}-#{offset + length - 1}"}
+
+  @doc "The stat of a file from the headers of a HEAD or a GET, with the `checksum` the adapter found in them."
+  @spec file_stat(%{optional(String.t()) => [String.t()]}, {atom(), String.t()} | nil) :: Stat.t()
+  def file_stat(headers, checksum) do
+    %Stat{
+      size:
+        headers
+        |> header("content-length")
+        |> integer(),
+      type: :regular,
+      mtime:
+        headers
+        |> header("last-modified")
+        |> Timestamps.parse_http_date(),
+      etag:
+        headers
+        |> header("etag")
+        |> unquote_etag(),
+      content_type: header(headers, "content-type"),
+      checksum: checksum
+    }
+  end
 
   @doc """
   Sends a request with Req. Every status, 5xx included, comes back as a response, which the adapter maps. Only a failed

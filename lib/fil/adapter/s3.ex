@@ -313,7 +313,6 @@ defmodule Fil.Adapter.S3 do
   alias Fil.Adapter.S3.MultipartUpload
   alias Fil.Stat
   alias Fil.Support.ByteRange
-  alias Fil.Support.Content
   alias Fil.Support.Download
   alias Fil.Support.ObjectStore
   alias Fil.Support.Timestamps
@@ -493,7 +492,9 @@ defmodule Fil.Adapter.S3 do
   # S3 answers a range that starts at or after the end, and any range of an empty object, with `416 InvalidRange`: the
   # range is empty then. A server that ignores the header sends the whole object, which is cut here.
   defp read_range(state, path, range) do
-    case Client.request(state, :get, ObjectStore.key(state, path), headers: [range_header(range)]) do
+    headers = [ObjectStore.range_header("range", range)]
+
+    case Client.request(state, :get, ObjectStore.key(state, path), headers: headers) do
       {:ok, %{status: 206, body: body}} -> {:ok, body}
       {:ok, %{status: 200, body: body}} -> {:ok, ByteRange.slice(body, range)}
       {:ok, %{status: 416}} -> {:ok, ""}
@@ -502,14 +503,11 @@ defmodule Fil.Adapter.S3 do
     end
   end
 
-  defp range_header({offset, nil}), do: {"range", "bytes=#{offset}-"}
-  defp range_header({offset, length}), do: {"range", "bytes=#{offset}-#{offset + length - 1}"}
-
   @impl Fil.Adapter
   def write(state, path, content, opts) do
     key = ObjectStore.key(state, path)
 
-    case route(content, opts) do
+    case ObjectStore.route(content, opts, @max_put, @max_object) do
       :put ->
         put_object(state, key, content, opts)
 
@@ -530,34 +528,13 @@ defmodule Fil.Adapter.S3 do
   defp single({:single, content}, state, key, opts), do: put_object(state, key, content, opts)
   defp single(result, _state, _key, _opts), do: result
 
-  # Content in memory is one PutObject, up to S3's limit of 5 GiB for one. So is a stream of known size without a
-  # checksum, sent as it's read. Anything else is uploaded in parts (see `Fil.Adapter.S3.MultipartUpload`).
-  defp route(content, opts) do
-    if Content.iodata?(content) do
-      content
-      |> IO.iodata_length()
-      |> route_iodata(content)
-    else
-      route_stream(content, opts[:size], opts[:checksum])
-    end
-  end
-
-  defp route_iodata(size, _content) when size > @max_object, do: :too_large
-  defp route_iodata(size, content) when size > @max_put, do: {:parts, [IO.iodata_to_binary(content)], size}
-  defp route_iodata(_size, _content), do: :put
-
-  # A size over S3's limit is refused before the stream is read.
-  defp route_stream(_stream, size, _checksum) when is_integer(size) and size > @max_object, do: :too_large
-  defp route_stream(_stream, size, nil) when is_integer(size) and size <= @max_put, do: :put_stream
-  defp route_stream(stream, size, _checksum), do: {:parts, stream, size}
-
   # One PutObject with content in memory, signed with its SHA-256.
   defp put_object(state, key, content, opts) do
     checksum = Checksums.headers(opts, content)
 
     headers =
-      opts
-      |> Client.content_type_header()
+      "content-type"
+      |> ObjectStore.content_type_header(opts)
       |> ObjectStore.put_if_exists(opts)
       |> Kernel.++(checksum)
 
@@ -568,8 +545,8 @@ defmodule Fil.Adapter.S3 do
   # `UNSIGNED-PAYLOAD` (Req does that for a streamed body).
   defp put_stream(state, key, content, opts) do
     headers =
-      opts
-      |> Client.content_type_header()
+      "content-type"
+      |> ObjectStore.content_type_header(opts)
       |> ObjectStore.put_if_exists(opts)
       |> Kernel.++([{"content-length", Integer.to_string(opts[:size])}])
 
@@ -617,7 +594,7 @@ defmodule Fil.Adapter.S3 do
   end
 
   defp get_into(state, key, check, range, relay) do
-    range_headers = if range, do: [range_header(range)], else: []
+    range_headers = if range, do: [ObjectStore.range_header("range", range)], else: []
     headers = if check, do: [Checksums.mode_header() | range_headers], else: range_headers
 
     case Client.request(state, :get, key, headers: headers, into: Download.into(relay, range)) do
@@ -674,25 +651,8 @@ defmodule Fil.Adapter.S3 do
     end
   end
 
-  defp object_stat(headers, algorithm) do
-    %Stat{
-      size:
-        headers
-        |> ObjectStore.header("content-length")
-        |> ObjectStore.integer(),
-      type: :regular,
-      mtime:
-        headers
-        |> ObjectStore.header("last-modified")
-        |> Timestamps.parse_http_date(),
-      etag:
-        headers
-        |> ObjectStore.header("etag")
-        |> ObjectStore.unquote_etag(),
-      content_type: ObjectStore.header(headers, "content-type"),
-      checksum: algorithm && Checksums.stored(headers, algorithm)
-    }
-  end
+  defp object_stat(headers, algorithm),
+    do: ObjectStore.file_stat(headers, algorithm && Checksums.stored(headers, algorithm))
 
   defp directory_stat(state, path), do: ObjectStore.directory_stat(state, &list_page(state, &1, &2, &3, &4), path)
 

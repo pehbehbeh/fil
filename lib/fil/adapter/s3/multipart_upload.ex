@@ -98,7 +98,9 @@ defmodule Fil.Adapter.S3.MultipartUpload do
   # CRC32 can cover the whole object (`FULL_OBJECT`). SHA-1 and SHA-256 can't, so S3 stores a checksum of the parts'
   # checksums (`COMPOSITE`, the default), which ends in `-` and the number of parts.
   defp create_upload(%{id: nil, guard: guard} = upload, opts) do
-    headers = [{"content-length", "0"} | Client.content_type_header(opts)] ++ algorithm_headers(upload.algorithm)
+    headers =
+      [{"content-length", "0"} | ObjectStore.content_type_header("content-type", opts)] ++
+        algorithm_headers(upload.algorithm)
 
     with {:ok, id} <- UploadGuard.create(guard, headers), do: {:ok, %{upload | id: id}}
   end

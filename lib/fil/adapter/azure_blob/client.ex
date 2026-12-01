@@ -126,15 +126,6 @@ defmodule Fil.Adapter.AzureBlob.Client do
     {"content-length", length}
   end
 
-  @doc "The header `name` for `content_type:`."
-  @spec content_type_header(String.t(), keyword()) :: [{String.t(), String.t()}]
-  def content_type_header(name, opts) do
-    case Keyword.get(opts, :content_type) do
-      nil -> []
-      content_type -> [{name, content_type}]
-    end
-  end
-
   ## ------------------------------------------------------------------
   ## Checksums
   ## ------------------------------------------------------------------
