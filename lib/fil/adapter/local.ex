@@ -263,9 +263,8 @@ defmodule Fil.Adapter.Local do
     with :ok <- check_openable(full), do: missing(:file.open(full, [:read, :raw, :binary]))
   end
 
-  # Opening a FIFO waits for a writer, and `File.read/1` and `File.cp/2` wait in the VM's file server, which holds up
-  # every other file call meanwhile. So reads and copies refuse what `stat` doesn't find, and a directory goes on to
-  # fail with `:eisdir`.
+  # Opening a FIFO waits for a writer, and `File.read/1` waits in the VM's file server, which holds up every other file
+  # call meanwhile. So reads and copies refuse what `stat` doesn't find, and a directory goes on to fail with `:eisdir`.
   defp check_openable(full) do
     with {:ok, stat} <- missing(File.stat(full)), {:ok, _stat} <- file_or_directory(stat), do: :ok
   end
