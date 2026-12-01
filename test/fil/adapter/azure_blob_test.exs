@@ -452,6 +452,18 @@ defmodule Fil.Adapter.AzureBlobTest do
 
       assert {:ok, %Fil.Stat{type: :directory}} = Fil.stat(disk(), "docs")
     end
+
+    test "an empty directory of a hierarchical namespace is a directory for dir?" do
+      stub([response(200, list_xml([], [])), response(200, "", [{"x-ms-meta-hdi_isfolder", "true"}])])
+      assert Fil.dir?(disk(), "docs")
+      assert [%{method: "GET"}, %{method: "HEAD", request_path: "/c/docs"}] = requests()
+
+      stub([response(200, list_xml([], [])), response(200, "", [{"content-length", "1"}])])
+      refute Fil.dir?(disk(), "docs")
+
+      stub([response(200, list_xml([], [])), response(404, "", [{"x-ms-error-code", "BlobNotFound"}])])
+      refute Fil.dir?(disk(), "docs")
+    end
   end
 
   describe "ls/2" do
