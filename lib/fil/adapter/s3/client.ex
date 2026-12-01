@@ -26,7 +26,10 @@ defmodule Fil.Adapter.S3.Client do
         raw: true
       )
 
-    ObjectStore.request(options)
+    # `error/1` compares the region S3 names with the disk's own, and gets only the response.
+    with {:ok, response} <- ObjectStore.request(options) do
+      {:ok, Req.Response.put_private(response, :fil_region, state.region)}
+    end
   end
 
   # Req signs every request with SigV4 when the disk has credentials. Without them, requests go out unsigned, which is
@@ -191,21 +194,38 @@ defmodule Fil.Adapter.S3.Client do
     "ServiceUnavailable" => Fil.UnavailableError
   }
 
+  @wrong_region_codes [nil, "AuthorizationHeaderMalformed", "IllegalLocationConstraintException"]
+
   @doc """
   The `Fil` error of an S3 response. The error code decides before the status, because S3-compatible servers don't all
   send the status AWS does.
   """
   @spec error(Req.Response.t()) :: Exception.t()
   def error(%{status: status} = response) do
-    region = bucket_region(response)
-    code = ObjectStore.error_code(response.body)
+    {code, body_region} = code_and_region(response.body)
+    region = bucket_region(response) || body_region
 
     cond do
-      status == 301 or (status == 400 and is_binary(region)) -> %Fil.ConfigurationError{reason: {:wrong_region, region}}
-      Map.has_key?(@codes, code) -> struct(Map.fetch!(@codes, code), reason: code)
-      true -> struct(status_error(status, code), reason: code || {:http_status, status})
+      wrong_region?(response, code, region) ->
+        %Fil.ConfigurationError{reason: {:wrong_region, region}}
+
+      Map.has_key?(@codes, code) ->
+        struct(Map.fetch!(@codes, code), reason: code)
+
+      true ->
+        struct(status_error(status, code), reason: code || {:http_status, status})
     end
   end
+
+  # The cases botocore follows to another region, and only to a region other than the disk's. A HEAD has no body, so
+  # its 400 has no code. With any other code, the code decides.
+  defp wrong_region?(response, code, region) do
+    region != Req.Response.get_private(response, :fil_region) and region_error?(response.status, code, region)
+  end
+
+  defp region_error?(301, _code, _region), do: true
+  defp region_error?(400, code, region) when is_binary(region), do: code in @wrong_region_codes
+  defp region_error?(_status, _code, _region), do: false
 
   # A 409 means an `if_exists: :error` write found a file only without another code: S3 sends 409 for other conflicts
   # too.
@@ -217,4 +237,12 @@ defmodule Fil.Adapter.S3.Client do
   defp status_error(_status, _code), do: Fil.UnknownError
 
   defp bucket_region(%{headers: headers}), do: ObjectStore.header(headers, "x-amz-bucket-region")
+
+  # botocore falls back on the `<Region>` of the error body when the header is missing.
+  defp code_and_region(body) do
+    case XML.parse(body) do
+      {:ok, element} -> {XML.text(element, "Code"), XML.text(element, "Region")}
+      {:error, :invalid_xml} -> {nil, nil}
+    end
+  end
 end
