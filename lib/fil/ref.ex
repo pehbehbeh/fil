@@ -37,6 +37,12 @@ defmodule Fil.Ref do
       #Fil.Ref<local:uploads/a.txt>
 
   For the same reason, refs aren't meant to be serialized. Store `ref.path` and rebuild the disk instead.
+
+  A path with a character that `inspect/1` escapes, such as a newline in a name from a listing, is printed quoted and
+  escaped, so it can't forge a log line:
+
+      iex> Fil.ref(Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil"), "uploads/a\\nb.txt")
+      #Fil.Ref<local:"uploads/a\\nb.txt">
   """
 
   alias Fil.Disk
@@ -105,7 +111,12 @@ defmodule Fil.Ref do
     import Inspect.Algebra
 
     def inspect(%Fil.Ref{disk: disk, path: path}, _opts) do
-      concat(["#Fil.Ref<", Fil.Disk.label(disk), ":", path, ">"])
+      concat(["#Fil.Ref<", Fil.Disk.label(disk), ":", escaped_path(path), ">"])
+    end
+
+    defp escaped_path(path) do
+      quoted = Kernel.inspect(path, printable_limit: :infinity)
+      if quoted == ~s("#{path}"), do: path, else: quoted
     end
   end
 end
