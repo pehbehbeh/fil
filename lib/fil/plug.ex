@@ -406,8 +406,6 @@ if Code.ensure_loaded?(Plug) do
     end
 
     defp handle(conn, disk, secret, opts) do
-      conn = fetch_query_params(conn)
-
       with {:ok, method} <- method(conn),
            {:ok, signed} <- authorize(conn, method, secret, opts[:public]),
            :ok <- check_upload(conn, method, signed) do
@@ -428,7 +426,8 @@ if Code.ensure_loaded?(Plug) do
 
     # Returns the parameters the URL was signed with. A public download needs no signature, but only a valid one can set
     # the disposition, so nobody can make a link that serves the disk's files under another name. A verified query has
-    # each parameter at most once, and only strings.
+    # each parameter at most once, and only strings. It's decoded as flat as it was signed: Plug's `query_params` would
+    # nest `size[w]` into `size`.
     defp authorize(conn, :get, secret, true) do
       with {:error, _reason} <- authorize(conn, :get, secret, false), do: {:ok, %{}}
     end
@@ -437,7 +436,12 @@ if Code.ensure_loaded?(Plug) do
 
     defp authorize(conn, method, secret, _public?) do
       with :ok <- Fil.Plugin.URL.verify(secret, method, conn.request_path, conn.query_string) do
-        {:ok, conn.query_params}
+        signed =
+          conn.query_string
+          |> URI.query_decoder()
+          |> Map.new()
+
+        {:ok, signed}
       end
     end
 
