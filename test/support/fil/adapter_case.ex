@@ -1291,6 +1291,20 @@ defmodule Fil.AdapterCase do
         assert Fil.read(disk, "dir/a.txt") == {:ok, "a"}
       end
 
+      test "a copy or a move that fails on its destination has the destination's path", %{disk: disk} do
+        assert {:ok, source} = Fil.write(disk, "source.txt", "source")
+        assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
+        dest = Fil.ref(disk, "dir")
+
+        # A directory can't be replaced by a file (Local), a key prefix can share its name with a file (S3, Memory).
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3] do
+          result = copy_or_move.(source, dest, [])
+          assert match?({:ok, _}, result) or match?({:error, %{path: "dir"}}, result)
+        end
+
+        assert Fil.read(disk, "dir/file.txt") == {:ok, "content"}
+      end
+
       test "an error across disks names the call", %{disk: disk, other_disk: other_disk} do
         assert {:error, %Fil.NotFoundError{op: :cp, path: "nope.txt"}} =
                  Fil.cp(disk, "nope.txt", Fil.ref(other_disk, "target.txt"))
