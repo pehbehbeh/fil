@@ -180,8 +180,8 @@ defmodule Fil.Adapter.S3 do
 
   ### `Fil.rm_rf/3`
 
-    * Uses ListObjectsV2 for one key, to find a file named `path`, then ListObjectsV2 under `path/` and one DeleteObject
-      per key, page by page.
+    * Uses HeadObject, to find a file named `path`, then ListObjectsV2 under `path/` and one DeleteObject per key, page
+      by page.
 
   ### `Fil.url/3`
 
@@ -728,7 +728,13 @@ defmodule Fil.Adapter.S3 do
   # optimization is left for later.
   @impl Fil.Adapter
   def rm_rf(state, path, opts) do
-    ObjectStore.rm_rf(state, &list_page(state, &1, &2, &3, &4), path, &rm(state, &1, opts))
+    ObjectStore.rm_rf(
+      state,
+      &list_page(state, &1, &2, &3, &4),
+      &stat(state, &1, type: :regular),
+      path,
+      &rm(state, &1, opts)
+    )
   end
 
   @impl Fil.Adapter

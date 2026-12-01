@@ -551,7 +551,7 @@ defmodule Fil.Adapter.AzureBlobTest do
       folder = {"r/docs/sub", [{"hdi_isfolder", "true"}]}
 
       stub([
-        response(200, list_xml(["r/docs"], [], "next")),
+        response(200, "", [{"content-length", "1"}]),
         response(202),
         response(200, list_xml(["r/docs/a.txt", folder], [])),
         response(202)
@@ -561,13 +561,13 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert Fil.rm_rf(root, "docs") == {:ok, 2}
 
       [file, first, list, second] = requests()
-      assert %{"prefix" => "r/docs", "maxresults" => "1"} = query(file)
+      assert {file.method, file.request_path} == {"HEAD", "/c/r/docs"}
       assert query(list)["prefix"] == "r/docs/"
       assert Enum.map([first, second], & &1.request_path) == ["/c/r/docs", "/c/r/docs/a.txt"]
     end
 
     test "keeps the directory itself on a hierarchical namespace" do
-      stub([response(200, list_xml([{"r/docs", [{"hdi_isfolder", "true"}]}], [])), response(200, list_xml([], []))])
+      stub([response(200, "", [{"x-ms-meta-hdi_isfolder", "true"}]), response(200, list_xml([], []))])
 
       root = disk(root: "r")
       assert Fil.rm_rf(root, "docs") == {:ok, 0}

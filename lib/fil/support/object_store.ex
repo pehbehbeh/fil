@@ -117,30 +117,33 @@ defmodule Fil.Support.ObjectStore do
   end
 
   @doc """
-  `c:Fil.Adapter.rm_rf/3`: removes the file `path` and every object under `path/` with `rm`, one at a time, directory
-  markers included, and each page before it lists the next. The directories of a hierarchical namespace stay, since
-  removing one with files in it fails.
+  `c:Fil.Adapter.rm_rf/3`: removes the file `path` (if `stat`, the adapter's stat with `type: :regular`, finds one) and
+  every object under `path/` with `rm`, one at a time, directory markers included, and each page before it lists the
+  next. The directories of a hierarchical namespace stay, since removing one with files in it fails.
   """
-  @spec rm_rf(%{prefix: String.t()}, fetch(), String.t(), (String.t() -> :ok | {:error, term()})) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  def rm_rf(state, fetch, path, rm) do
-    with {:ok, count} <- rm_file(state, fetch, path, rm) do
+  @spec rm_rf(
+          %{prefix: String.t()},
+          fetch(),
+          (String.t() -> {:ok, Stat.t()} | {:error, term()}),
+          String.t(),
+          (String.t() -> :ok | {:error, term()})
+        ) :: {:ok, non_neg_integer()} | {:error, term()}
+  def rm_rf(state, fetch, stat, path, rm) do
+    with {:ok, count} <- rm_file(stat, path, rm) do
       rm_pages(state, fetch, path, rm, nil, count)
     end
   end
 
-  # A file named like the directory sorts before every name under it and every sibling (`logs` before `logs-1` and
-  # `logs/a`), so one name tells whether it's there. `rm` is idempotent and can't say whether it removed anything.
-  defp rm_file(_state, _fetch, ".", _rm), do: {:ok, 0}
+  # `rm` is idempotent and can't say whether it removed anything, so the count needs the stat. A directory of a
+  # hierarchical namespace has a stat too, and stays.
+  defp rm_file(_stat, ".", _rm), do: {:ok, 0}
 
-  defp rm_file(state, fetch, path, rm) do
-    name = key(state, path)
-
-    with {:ok, objects, _prefixes, _token} <- fetch.(name, nil, nil, 1) do
-      case objects do
-        [{^name, %Stat{type: :regular}}] -> delete_each([path], rm)
-        _other -> {:ok, 0}
-      end
+  defp rm_file(stat, path, rm) do
+    case stat.(path) do
+      {:ok, %Stat{type: :regular}} -> delete_each([path], rm)
+      {:ok, %Stat{}} -> {:ok, 0}
+      {:error, %Fil.NotFoundError{}} -> {:ok, 0}
+      {:error, error} -> {:error, error}
     end
   end
 

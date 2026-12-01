@@ -87,6 +87,16 @@ defmodule Fil.Adapter.AzureBlobIntegrationTest do
     end
   end
 
+  describe "rm_rf/2" do
+    test "removes a blob named like the directory and the directory, not a sibling", %{disk: disk} do
+      for path <- ["trash", "trash-1", "trash/a.txt"], do: Fil.write!(disk, path, path)
+
+      assert Fil.rm_rf(disk, "trash") == {:ok, 2}
+      assert {:ok, [sibling]} = Fil.ls(disk, ".", recursive: true)
+      assert sibling.path == "trash-1"
+    end
+  end
+
   describe "create_container/2" do
     test "creates a container anyone can read blobs from, and leaves it alone the second time" do
       container = Emulator.unique_name("fil-create")
