@@ -356,6 +356,7 @@ defmodule Fil.Adapter.S3 do
   | `SlowDown`, `OperationAborted`, `InternalError`, `ServiceUnavailable` | `Fil.UnavailableError` |
   | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing or upload ID | `Fil.UnavailableError` |
+  | no free connection in the pool within Req's `:pool_timeout` | `Fil.UnavailableError`, `reason: :pool_timeout` |
   | a stream from `Fil.stream/3` not read for `:stream_idle_timeout` | `Fil.UnavailableError`, `reason: :idle_timeout` |
   | an uploaded or copied part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
   | anything else, such as an unmapped code inside the `200` of a CopyObject or a completion | `Fil.UnknownError` |

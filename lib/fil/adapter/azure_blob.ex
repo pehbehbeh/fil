@@ -304,6 +304,7 @@ defmodule Fil.Adapter.AzureBlob do
   | `ServerBusy`, `OperationTimedOut`, `InternalError`, `ContainerBeingDeleted` | `Fil.UnavailableError` |
   | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing | `Fil.UnavailableError` |
+  | no free connection in the pool within Req's `:pool_timeout` | `Fil.UnavailableError`, `reason: :pool_timeout` |
   | a stream from `Fil.stream/3` not read for `:stream_idle_timeout` | `Fil.UnavailableError`, `reason: :idle_timeout` |
   | a copy that Azure reports as failed or aborted | `Fil.UnknownError`, `reason: {:copy_status, status}` |
   | a copy still pending after a minute | `Fil.UnavailableError`, `reason: :copy_pending` |

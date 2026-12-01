@@ -327,6 +327,22 @@ defmodule Fil.Adapter.S3Test do
       assert Exception.message(error) =~ "the storage is unavailable (:timeout)"
     end
 
+    test "no free connection in the pool is unavailable" do
+      %{endpoint: endpoint, req_options: req_options} = Fil.PoolHelper.exhaust(__MODULE__.Finch)
+      disk = disk(endpoint: endpoint, req_options: req_options)
+
+      assert {:error, %Fil.UnavailableError{reason: :pool_timeout, op: :stat, path: "a.txt", disk: ^disk}} =
+               Fil.stat(disk, "a.txt")
+
+      assert_raise Fil.UnavailableError, ~r/:pool_timeout/, fn -> Fil.stat!(disk, "a.txt") end
+    end
+
+    test "bad req_options raise" do
+      disk = disk(req_options: [bogus: 1])
+
+      assert_raise ArgumentError, ~r/unknown option :bogus/, fn -> Fil.stat(disk, "a.txt") end
+    end
+
     test "a redirect or a 400 that names a region is a configuration error" do
       stub([response(301, "", [{"x-amz-bucket-region", "us-west-2"}])])
       assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.read(disk(), "a.txt")
