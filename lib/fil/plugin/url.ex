@@ -77,10 +77,10 @@ defmodule Fil.Plugin.URL do
   @spec base_url(Fil.Disk.t()) :: String.t() | nil
   def base_url(%Fil.Disk{} = disk), do: option(disk, :base_url)
 
-  defp option(%Fil.Disk{plugins: plugins}, name) do
-    case List.keyfind(plugins, __MODULE__, 0) do
-      {__MODULE__, _callback, opts} -> Keyword.get(opts, name)
+  defp option(%Fil.Disk{} = disk, name) do
+    case Fil.Disk.plugin_opts(disk, __MODULE__) do
       nil -> nil
+      opts -> Keyword.get(opts, name)
     end
   end
 

@@ -246,11 +246,21 @@ defmodule Fil.Disk do
   end
 
   @doc false
-  # `Fil.attach/4` takes any name, so `Fil.Plugin.ReadOnly` is found by its callback.
   @spec read_only?(t()) :: boolean()
-  def read_only?(%__MODULE__{adapter: {module, state}, plugins: plugins}) do
-    Enum.any?(plugins, &match?({_name, {Fil.Plugin.ReadOnly, :call}, _opts}, &1)) or
+  def read_only?(%__MODULE__{adapter: {module, state}} = disk) do
+    plugin_opts(disk, Fil.Plugin.ReadOnly) != nil or
       (Code.ensure_loaded?(module) and function_exported?(module, :read_only?, 1) and module.read_only?(state))
+  end
+
+  @doc false
+  # `Fil.attach/4` takes any name, so a shipped plugin is found by its callback. Of several, the first wins: it's the
+  # outermost, the one that answers the operation.
+  @spec plugin_opts(t(), module()) :: keyword() | nil
+  def plugin_opts(%__MODULE__{plugins: plugins}, module) do
+    Enum.find_value(plugins, fn
+      {_name, {^module, :call}, opts} -> opts
+      _other -> nil
+    end)
   end
 
   @doc """
