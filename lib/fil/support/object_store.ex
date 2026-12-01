@@ -61,27 +61,9 @@ defmodule Fil.Support.ObjectStore do
   def list_prefix(%{prefix: prefix}, "."), do: prefix
   def list_prefix(%{prefix: prefix}, path), do: prefix <> path <> "/"
 
-  @doc "The prefix of everything `Fil.rm_rf/2` of `path` removes, `under_prefix?/2` included."
-  @spec base_prefix(%{prefix: String.t()}, String.t()) :: String.t()
-  def base_prefix(%{prefix: prefix}, "."), do: prefix
-  def base_prefix(%{prefix: prefix}, path), do: prefix <> path
-
   @doc "The path of a name."
   @spec relative(%{prefix: String.t()}, String.t()) :: String.t()
   def relative(%{prefix: prefix}, name), do: String.replace_prefix(name, prefix, "")
-
-  @doc """
-  Whether a path is `prefix` or under it, so `reports` takes `reports/q3.txt` but not `reports.txt`.
-
-      iex> Fil.Support.ObjectStore.under_prefix?("reports/q3.txt", "reports")
-      true
-      iex> Fil.Support.ObjectStore.under_prefix?("reports.txt", "reports")
-      false
-
-  """
-  @spec under_prefix?(String.t(), String.t()) :: boolean()
-  def under_prefix?(_path, "."), do: true
-  def under_prefix?(path, prefix), do: path == prefix or String.starts_with?(path, prefix <> "/")
 
   ## ------------------------------------------------------------------
   ## Listings
@@ -135,22 +117,53 @@ defmodule Fil.Support.ObjectStore do
   end
 
   @doc """
-  `c:Fil.Adapter.rm_rf/3`: removes every object under `path` with `rm`, one at a time, directory markers included. The
-  directories of a hierarchical namespace stay, since removing one with files in it fails.
+  `c:Fil.Adapter.rm_rf/3`: removes the file `path` (if `stat`, the adapter's stat with `type: :regular`, finds one) and
+  every object under `path/` with `rm`, one at a time, directory markers included, and each page before it lists the
+  next. The directories of a hierarchical namespace stay, since removing one with files in it fails.
   """
-  @spec rm_rf(%{prefix: String.t()}, fetch(), String.t(), (String.t() -> :ok | {:error, term()})) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  def rm_rf(state, fetch, path, rm) do
-    prefix = base_prefix(state, path)
+  @spec rm_rf(
+          %{prefix: String.t()},
+          fetch(),
+          (String.t() -> {:ok, Stat.t()} | {:error, term()}),
+          String.t(),
+          (String.t() -> :ok | {:error, term()})
+        ) :: {:ok, non_neg_integer()} | {:error, term()}
+  def rm_rf(state, fetch, stat, path, rm) do
+    with {:ok, count} <- rm_file(stat, path, rm) do
+      rm_pages(state, fetch, path, rm, nil, count)
+    end
+  end
+
+  # `rm` is idempotent and can't say whether it removed anything, so the count needs the stat. A directory of a
+  # hierarchical namespace has a stat too, and stays.
+  defp rm_file(_stat, ".", _rm), do: {:ok, 0}
+
+  defp rm_file(stat, path, rm) do
+    case stat.(path) do
+      {:ok, %Stat{type: :regular}} -> delete_each([path], rm)
+      {:ok, %Stat{}} -> {:ok, 0}
+      {:error, %Fil.NotFoundError{}} -> {:ok, 0}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp rm_pages(state, fetch, path, rm, token, count) do
+    prefix = list_prefix(state, path)
 
     # The marker of the disk root itself stays, as the root does.
-    with {:ok, objects, _prefixes} <- list_all(fetch, prefix, nil) do
-      objects
-      |> Enum.reject(fn {name, stat} -> marker?(name, prefix) or folder?(name, stat) end)
-      |> Enum.map(&relative(state, elem(&1, 0)))
-      |> Enum.filter(&under_prefix?(&1, path))
-      |> delete_each(rm)
+    with {:ok, objects, _prefixes, next} <- fetch.(prefix, nil, token, nil),
+         {:ok, removed} <- delete_page(state, objects, path, prefix, rm) do
+      if next in [nil, ""],
+        do: {:ok, count + removed},
+        else: rm_pages(state, fetch, path, rm, next, count + removed)
     end
+  end
+
+  defp delete_page(state, objects, path, prefix, rm) do
+    objects
+    |> Enum.reject(fn {name, stat} -> folder?(name, stat) or (path == "." and marker?(name, prefix)) end)
+    |> Enum.map(&relative(state, elem(&1, 0)))
+    |> delete_each(rm)
   end
 
   defp directory, do: {:ok, %Stat{type: :directory}}
@@ -177,8 +190,8 @@ defmodule Fil.Support.ObjectStore do
     |> Enum.concat()
   end
 
-  # A directory marker is an empty object named like the listed directory, with or without the slash. Only listings
-  # pass a prefix with a trailing slash. `rm_rf/4` doesn't, and there an object named like the prefix is a file.
+  # A directory marker is an empty object named like the listed directory, with or without the slash. Without a slash at
+  # the end of `prefix`, an object named like it is a file.
   defp marker?(name, prefix) do
     String.ends_with?(prefix, "/") and name in [prefix, String.trim_trailing(prefix, "/")]
   end

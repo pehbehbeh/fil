@@ -165,7 +165,8 @@ defmodule Fil.Adapter.AzureBlob do
 
   ### `Fil.rm_rf/3`
 
-    * Uses List Blobs, then one Delete Blob per blob.
+    * Uses Get Blob Properties, to find a blob named `path`, then List Blobs under `path/` and one Delete Blob per blob,
+      page by page.
 
   ### `Fil.url/3`
 
@@ -713,7 +714,13 @@ defmodule Fil.Adapter.AzureBlob do
   # left for later.
   @impl Fil.Adapter
   def rm_rf(state, path, opts) do
-    ObjectStore.rm_rf(state, &list_page(state, &1, &2, &3, &4), path, &rm(state, &1, opts))
+    ObjectStore.rm_rf(
+      state,
+      &list_page(state, &1, &2, &3, &4),
+      &stat(state, &1, type: :regular),
+      path,
+      &rm(state, &1, opts)
+    )
   end
 
   @impl Fil.Adapter

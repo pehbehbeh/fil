@@ -168,15 +168,16 @@ defmodule Fil.Adapter.S3Test do
     end
 
     test "rm_rf deletes by full key" do
-      stub([response(200, list_under_root_recursive()), response(204)])
+      stub([response(404), response(200, keys_page(["uploads/photos/a.jpg"], nil)), response(204)])
 
       disk = disk(root: "uploads")
 
       assert {:ok, 1} = Fil.rm_rf(disk, "photos")
 
-      [list, delete] = requests()
+      [file, list, delete] = requests()
 
-      assert list.query_params == %{"list-type" => "2", "prefix" => "uploads/photos"}
+      assert file.request_path == "/uploads/photos"
+      assert list.query_params == %{"list-type" => "2", "prefix" => "uploads/photos/"}
       assert delete.request_path == "/uploads/photos/a.jpg"
     end
 
@@ -1585,13 +1586,14 @@ defmodule Fil.Adapter.S3Test do
 
   describe "rm_rf/1" do
     test "lists and then deletes every key underneath" do
-      stub([response(200, list_recursive()), response(204), response(204)])
+      stub([response(404), response(200, list_recursive()), response(204), response(204)])
 
       assert {:ok, 2} = Fil.rm_rf(disk(), "photos")
 
-      [list, first, second] = requests()
+      [file, list, first, second] = requests()
 
-      assert list.query_params == %{"list-type" => "2", "prefix" => "photos"}
+      assert {file.method, file.request_path} == {"HEAD", "/photos"}
+      assert list.query_params == %{"list-type" => "2", "prefix" => "photos/"}
       assert Enum.map([first, second], & &1.method) == ["DELETE", "DELETE"]
 
       assert Enum.map([first, second], & &1.request_path) == [
@@ -1600,58 +1602,62 @@ defmodule Fil.Adapter.S3Test do
              ]
     end
 
-    test "ignores keys that only share a name prefix" do
-      stub([response(200, list_sibling_prefix()), response(204)])
+    test "removes a file named like the directory" do
+      stub([
+        response(200, "", [{"content-length", "1"}]),
+        response(204),
+        response(200, keys_page(["photos/a.jpg"], nil)),
+        response(204)
+      ])
 
-      assert {:ok, 1} = Fil.rm_rf(disk(), "photos")
+      assert {:ok, 2} = Fil.rm_rf(disk(), "photos")
 
-      [_list, delete] = requests()
+      [file, first, _list, second] = requests()
 
-      assert delete.request_path == "/photos/a.jpg"
+      assert {file.method, file.request_path} == {"HEAD", "/photos"}
+      assert Enum.map([first, second], & &1.request_path) == ["/photos", "/photos/a.jpg"]
+    end
+
+    test "lists the directory with a slash, so siblings that only share a name prefix stay" do
+      stub([response(404), response(200, empty_list())])
+
+      assert {:ok, 0} = Fil.rm_rf(disk(), "photos")
+
+      [file, list] = requests()
+
+      assert {file.method, file.request_path} == {"HEAD", "/photos"}
+      assert list.query_params == %{"list-type" => "2", "prefix" => "photos/"}
     end
 
     test "stops at the first key it cannot delete" do
-      stub([response(200, list_recursive()), response(403, error_xml("AccessDenied"))])
+      stub([response(404), response(200, list_recursive()), response(403, error_xml("AccessDenied"))])
 
       assert {:error, %Fil.AccessDeniedError{reason: "AccessDenied"}} = Fil.rm_rf(disk(), "photos")
     end
 
-    test "deletes the keys of every page in listing order" do
-      pages = [
-        keys_page(["photos/c.jpg", "photos/d.jpg"], "token-2"),
-        keys_page(["photos/a.jpg"], "token-3"),
-        keys_page(["photos/b.jpg"], nil)
-      ]
+    test "deletes the keys of each page before it lists the next" do
+      stub([
+        response(404),
+        response(200, keys_page(["photos/c.jpg", "photos/d.jpg"], "token-2")),
+        response(204),
+        response(204),
+        response(200, keys_page(["photos/a.jpg"], nil)),
+        response(204)
+      ])
 
-      listings = Enum.map(pages, &response(200, &1))
+      assert {:ok, 3} = Fil.rm_rf(disk(), "photos")
 
-      deleted =
-        204
-        |> response()
-        |> List.duplicate(4)
-
-      stub(listings ++ deleted)
-
-      assert {:ok, 4} = Fil.rm_rf(disk(), "photos")
-
-      [_first, second, third | deletes] = requests()
+      [_file, _first, c, d, second, a] = requests()
 
       assert second.query_params["continuation-token"] == "token-2"
-      assert third.query_params["continuation-token"] == "token-3"
-
-      assert Enum.map(deletes, & &1.request_path) == [
-               "/photos/c.jpg",
-               "/photos/d.jpg",
-               "/photos/a.jpg",
-               "/photos/b.jpg"
-             ]
+      assert Enum.map([c, d, a], & &1.request_path) == ["/photos/c.jpg", "/photos/d.jpg", "/photos/a.jpg"]
     end
 
     test "deletes nothing when there is nothing" do
-      stub([response(200, empty_list())])
+      stub([response(404), response(200, empty_list())])
 
       assert {:ok, 0} = Fil.rm_rf(disk(), "photos")
-      assert length(requests()) == 1
+      assert length(requests()) == 2
     end
   end
 
@@ -2366,17 +2372,6 @@ defmodule Fil.Adapter.S3Test do
     """
   end
 
-  defp list_sibling_prefix do
-    """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <ListBucketResult>
-      <IsTruncated>false</IsTruncated>
-      <Contents><Key>photos/a.jpg</Key><Size>1</Size></Contents>
-      <Contents><Key>photos.txt</Key><Size>2</Size></Contents>
-    </ListBucketResult>
-    """
-  end
-
   defp list_under_root do
     """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -2384,17 +2379,6 @@ defmodule Fil.Adapter.S3Test do
       <IsTruncated>false</IsTruncated>
       <Contents><Key>uploads/photos/a.jpg</Key><Size>1</Size></Contents>
       <CommonPrefixes><Prefix>uploads/photos/2026/</Prefix></CommonPrefixes>
-    </ListBucketResult>
-    """
-  end
-
-  defp list_under_root_recursive do
-    """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <ListBucketResult>
-      <IsTruncated>false</IsTruncated>
-      <Contents><Key>uploads/photos/a.jpg</Key><Size>1</Size></Contents>
-      <Contents><Key>uploads/photos.txt</Key><Size>2</Size></Contents>
     </ListBucketResult>
     """
   end

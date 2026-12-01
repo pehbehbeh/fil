@@ -97,6 +97,19 @@ defmodule Fil.Adapter.S3IntegrationTest do
     end
   end
 
+  describe "rm_rf/2" do
+    test "removes a file named like the directory and the directory, not a sibling", %{disk: disk} do
+      assert {:ok, _} = Fil.write(disk, "trash", "file")
+      assert {:ok, _} = Fil.write(disk, "trash-1", "sibling")
+      assert {:ok, _} = Fil.write(disk, "trash/a.txt", "a")
+
+      assert Fil.rm_rf(disk, "trash") == {:ok, 2}
+      refute Fil.exists?(disk, "trash")
+      refute Fil.exists?(disk, "trash/a.txt")
+      assert Fil.read(disk, "trash-1") == {:ok, "sibling"}
+    end
+  end
+
   describe "directory markers" do
     test "are directories in recursive listings, but not on their own for dir?", %{disk: disk} = context do
       assert {:ok, _} = Fil.write(disk, "photos/a.jpg", "a")

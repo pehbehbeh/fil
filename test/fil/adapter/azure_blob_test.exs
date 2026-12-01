@@ -547,21 +547,31 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert [_list, %{request_path: "/c/r/a.txt"}] = requests()
     end
 
-    test "removes the blobs under the prefix, not its siblings and not directories of a hierarchical namespace" do
+    test "removes the blob named like the directory and the blobs under it, not hierarchical namespace directories" do
       folder = {"r/docs/sub", [{"hdi_isfolder", "true"}]}
 
       stub([
-        response(200, list_xml(["r/docs", "r/docs/a.txt", folder, "r/docs.txt"], [])),
+        response(200, "", [{"content-length", "1"}]),
         response(202),
+        response(200, list_xml(["r/docs/a.txt", folder], [])),
         response(202)
       ])
 
       root = disk(root: "r")
       assert Fil.rm_rf(root, "docs") == {:ok, 2}
 
-      [list | deletes] = requests()
-      assert query(list)["prefix"] == "r/docs"
-      assert Enum.map(deletes, & &1.request_path) == ["/c/r/docs", "/c/r/docs/a.txt"]
+      [file, first, list, second] = requests()
+      assert {file.method, file.request_path} == {"HEAD", "/c/r/docs"}
+      assert query(list)["prefix"] == "r/docs/"
+      assert Enum.map([first, second], & &1.request_path) == ["/c/r/docs", "/c/r/docs/a.txt"]
+    end
+
+    test "keeps the directory itself on a hierarchical namespace" do
+      stub([response(200, "", [{"x-ms-meta-hdi_isfolder", "true"}]), response(200, list_xml([], []))])
+
+      root = disk(root: "r")
+      assert Fil.rm_rf(root, "docs") == {:ok, 0}
+      assert length(requests()) == 2
     end
   end
 
