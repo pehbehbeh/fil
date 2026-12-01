@@ -83,8 +83,9 @@ if Code.ensure_loaded?(Ecto.ParameterizedType) do
         changeset = Ecto.Changeset.cast({%{}, types}, %{avatar: avatar}, [:avatar])
 
     Two refs are equal when their paths are and their disks are the same storage (see below). Putting back the ref a
-    record loaded, or one to the same path on the disk with other plugins, is no change. The same path on another disk
-    is a change, which raises at the insert or update.
+    record loaded, or one to the same path on the disk with other plugins, is no change. With `put_change/3`, the same
+    path on another disk is a change, which raises at the insert or update. `cast/4` casts first, so it gives the
+    error "is on another disk" instead.
 
     ## Same storage
 
@@ -222,8 +223,9 @@ if Code.ensure_loaded?(Ecto.ParameterizedType) do
     def dump(_other, _dumper, _params), do: :error
 
     @impl Ecto.ParameterizedType
-    def equal?(%Fil.Ref{disk: disk1, path: path}, %Fil.Ref{disk: disk2, path: path}, _params),
-      do: Fil.Disk.same_storage?(disk1, disk2)
+    def equal?(%Fil.Ref{disk: %Fil.Disk{} = disk1, path: path}, %Fil.Ref{disk: %Fil.Disk{} = disk2, path: path}, _) do
+      Fil.Disk.same_storage?(disk1, disk2)
+    end
 
     def equal?(term1, term2, _params), do: term1 == term2
 

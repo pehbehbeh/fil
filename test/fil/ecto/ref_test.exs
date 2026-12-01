@@ -235,16 +235,18 @@ defmodule Fil.Ecto.RefTest do
       assert paths(changeset.changes.photos) == ["b.png", "a.png"]
     end
 
-    test "sees the same path on another disk as a change", %{disk: disk} do
+    test "sees the same path on another disk, or on no disk, as a change", %{disk: disk} do
       user = %User{avatar: Fil.ref(disk, "a.png")}
-      elsewhere = Fil.ref(Storage.other(), "a.png")
 
-      changeset =
-        user
-        |> change()
-        |> put_change(:avatar, elsewhere)
+      # A ref without a disk is a change too, so the dump refuses it at the insert or update.
+      for value <- [Fil.ref(Storage.other(), "a.png"), %Fil.Ref{disk: nil, path: "a.png"}] do
+        changeset =
+          user
+          |> change()
+          |> put_change(:avatar, value)
 
-      assert changeset.changes.avatar == elsewhere
+        assert changeset.changes.avatar == value
+      end
     end
   end
 
