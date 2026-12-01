@@ -113,9 +113,9 @@ The Hex package is `fil`.
   not pinned for it; if a release drops it, presigning crashes), and XML is parsed with OTP's `:xmerl_sax_parser`. Req
   has no Azure signing, so `Fil.Adapter.AzureBlob.Signing` builds Shared Key signatures and service SAS tokens as pure
   functions. The cloud adapters share `Fil.Support.Download` for streamed downloads and `Fil.Support.ObjectStore` for
-  the rest object stores have in common (names and prefixes, listings, request errors, response values), so a new
-  cloud adapter starts from those. There's no HTTP client behaviour. Bodiless requests send `body: nil`, never `""`:
-  Req 0.8.0-rc.0 turns a GET with a body into a POST.
+  the rest object stores have in common (names and prefixes, listings, write routing by size, request headers, request
+  errors, response values), so a new cloud adapter starts from those. There's no HTTP client behaviour. Bodiless
+  requests send `body: nil`, never `""`: Req 0.8.0-rc.0 turns a GET with a body into a POST.
 
 ## Commands
 
