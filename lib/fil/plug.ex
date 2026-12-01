@@ -222,6 +222,10 @@ if Code.ensure_loaded?(Plug) do
     `content_type:`, unless the disk checks it with `Fil.Plugin.Validation`. A local disk stores no type, so it comes
     from the extension.
 
+    A signed download goes out with Plug's default `cache-control: max-age=0, private, must-revalidate`, even when your
+    application set another, so a shared cache or CDN doesn't keep it and serve it without a signature. With
+    `public: true`, the plug keeps the `cache-control` your application set.
+
     URLs that S3 and Azure sign themselves go to the storage, not through the plug. Sign downloads of files you don't
     trust with `disposition: :attachment` there, or store them with a type that browsers don't run. The attachment
     only covers that one URL: the file still comes from the bucket's domain, and any other URL to it shows the HTML.
@@ -465,10 +469,14 @@ if Code.ensure_loaded?(Plug) do
     defp method(_conn), do: {:error, :method_not_allowed}
 
     # A signed URL's disposition is already the header value. A failed stat or stream is answered here, because nothing
-    # has been sent yet.
+    # has been sent yet. A shared cache that keys without the query string, or keeps a response past `expires`, would
+    # serve a signed download without a signature, so it gets Plug's default `cache-control` again.
     defp serve(conn, :get, disk, path, signed, opts) do
       headers = for disposition <- List.wrap(signed["disposition"]), do: {"content-disposition", disposition}
       response = %{content_type: nil, headers: headers, active_types: opts[:active_types]}
+
+      conn =
+        if opts[:public], do: conn, else: put_resp_header(conn, "cache-control", "max-age=0, private, must-revalidate")
 
       case send_download(conn, Fil.ref(disk, path), response) do
         {:ok, conn} -> conn
