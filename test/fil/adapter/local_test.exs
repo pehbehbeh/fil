@@ -430,15 +430,16 @@ defmodule Fil.Adapter.LocalTest do
 
     test "rm_rf of the root removes what it holds and keeps a symlinked root", %{tmp_dir: tmp_dir} do
       target = Path.join(tmp_dir, "release")
+      current = Path.join(tmp_dir, "current")
       File.mkdir_p!(target)
-      File.ln_s!(target, Path.join(tmp_dir, "current"))
-      disk = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "current"))
+      File.ln_s!(target, current)
+      disk = Fil.disk(adapter: Local, root: current)
       assert {:ok, _} = Fil.write(disk, "a.txt", "a")
       assert {:ok, _} = Fil.write(disk, "dir/b.txt", "b")
 
       assert Fil.rm_rf(disk, ".") == {:ok, 2}
 
-      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(Path.join(tmp_dir, "current"))
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(current)
       assert File.ls!(target) == []
     end
   end
