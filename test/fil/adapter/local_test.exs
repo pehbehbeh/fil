@@ -428,4 +428,61 @@ defmodule Fil.Adapter.LocalTest do
       assert Fil.read(disk, "dir/file.txt") == {:ok, "content"}
     end
   end
+
+  describe "symlinks" do
+    setup %{disk: disk, tmp_dir: tmp_dir} do
+      outside = Path.join(tmp_dir, "outside")
+      File.mkdir_p!(outside)
+
+      outside
+      |> Path.join("secret.txt")
+      |> File.write!("secret")
+
+      outside
+      |> Path.join("other.txt")
+      |> File.write!("other")
+
+      assert {:ok, _} = Fil.write(disk, "dir/a.txt", "a")
+      root = Path.join(tmp_dir, "primary")
+      File.ln_s!(".", Path.join(root, "loop"))
+      File.ln_s!(outside, Path.join(root, "dir/outside"))
+      File.ln_s!("a.txt", Path.join(root, "dir/link.txt"))
+
+      %{outside: outside}
+    end
+
+    test "are listed as what they point to, without descending into a directory", %{disk: disk} do
+      assert {:ok, files} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(files, & &1.path) == ["dir/a.txt", "dir/link.txt"]
+
+      assert {:ok, dirs} = Fil.ls(disk, ".", recursive: true, type: :directory)
+      assert Enum.map(dirs, & &1.path) == ["dir", "dir/outside", "loop"]
+    end
+
+    test "are removed by rm_rf, not what they point to", %{disk: disk, outside: outside} do
+      assert Fil.rm_rf(disk, "dir/link.txt") == {:ok, 1}
+      assert Fil.read(disk, "dir/a.txt") == {:ok, "a"}
+      assert Fil.rm_rf(disk, "dir") == {:ok, 1}
+      assert Fil.rm_rf(disk, "loop") == {:ok, 0}
+
+      assert outside
+             |> File.ls!()
+             |> Enum.sort() == ["other.txt", "secret.txt"]
+    end
+
+    test "rm_rf of the root removes what it holds and keeps a symlinked root", %{tmp_dir: tmp_dir} do
+      target = Path.join(tmp_dir, "release")
+      current = Path.join(tmp_dir, "current")
+      File.mkdir_p!(target)
+      File.ln_s!(target, current)
+      disk = Fil.disk(adapter: Local, root: current)
+      assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+      assert {:ok, _} = Fil.write(disk, "dir/b.txt", "b")
+
+      assert Fil.rm_rf(disk, ".") == {:ok, 2}
+
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(current)
+      assert File.ls!(target) == []
+    end
+  end
 end
