@@ -47,7 +47,8 @@ if Code.ensure_loaded?(Plug) do
                 The path to serve under, e.g. `"/storage/uploads"`. Requests outside it pass through untouched, which is
                 how the plug sits in an endpoint. Without it, the plug serves every request it gets, as with `forward`.
                 It may be percent-encoded or not (`"/my files"` and `"/my%20files"` are the same path), and a request
-                matches it in any encoding.
+                matches it in any encoding. The `:base_url` of `Fil.Plugin.URL` has to be percent-encoded, because the
+                signature covers the path as the request sends it.
                 """
               ],
               public: [
@@ -269,11 +270,10 @@ if Code.ensure_loaded?(Plug) do
       Keyword.update(opts, :at, [], &mount_path/1)
     end
 
-    # A segment that isn't valid percent-encoding (`"100%"`) is taken as it's written.
     defp mount_path(at) do
       at
       |> String.split("/", trim: true)
-      |> Enum.map(&decode_segment(&1, &1))
+      |> Enum.map(&decode_segment/1)
     end
 
     @impl Plug
@@ -297,21 +297,22 @@ if Code.ensure_loaded?(Plug) do
       end
     end
 
-    # `path_info` keeps the percent-encoding of the request, and `at` is decoded. A segment that isn't valid
-    # percent-encoding doesn't match, because the request may be for another plug.
+    # `path_info` keeps the percent-encoding of the request, and `at` is decoded.
     defp mounted?(path_info, at) do
       segments =
         path_info
         |> Enum.take(length(at))
-        |> Enum.map(&decode_segment(&1, nil))
+        |> Enum.map(&decode_segment/1)
 
       segments == at
     end
 
-    defp decode_segment(segment, invalid) do
+    # A segment that isn't valid percent-encoding (`"100%"`) is compared as it's written, in `at` and in the request
+    # alike, whether this Elixir version's `URI.decode/1` keeps the `%` or raises on it.
+    defp decode_segment(segment) do
       URI.decode(segment)
     rescue
-      ArgumentError -> invalid
+      ArgumentError -> segment
     end
 
     @doc """

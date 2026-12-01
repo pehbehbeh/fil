@@ -1387,9 +1387,10 @@ defmodule Fil.PlugTest.OneDisk do
       assert {public.status, public.resp_body} == {200, "a"}, "at: #{at}"
     end
 
-    refute :get
+    # Not valid percent-encoding, so compared as written.
+    assert :get
            |> conn("/my%zz/a.txt")
-           |> Fil.Plug.call(Fil.Plug.init(at: "/my files", disk: disk))
+           |> Fil.Plug.call(Fil.Plug.init(at: "/my%zz", disk: disk, public: true))
            |> Map.fetch!(:halted)
   end
 
