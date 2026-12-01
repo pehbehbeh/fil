@@ -63,6 +63,16 @@ defmodule Fil.Adapter.AzureBlob do
               [Uploads in blocks](#module-uploads-in-blocks).
               """
             ],
+            stream_idle_timeout: [
+              type: {:or, [:pos_integer, {:in, [:infinity]}]},
+              default: 60_000,
+              doc: """
+              How long in milliseconds a download from `Fil.stream/3` waits for the reader to ask for the next chunk,
+              or `:infinity`. A reader that waits longer, such as a slow client behind `Fil.Plug`, ends the download,
+              which frees its connection, and its next read raises `Fil.UnavailableError` with `reason: :idle_timeout`.
+              The deadline is between two chunks, so a download that keeps being read is never cut off.
+              """
+            ],
             req_options: [
               type: :keyword_list,
               default: [],
@@ -119,6 +129,8 @@ defmodule Fil.Adapter.AzureBlob do
 
     * Uses Get Blob Properties first, then Get Blob each time the stream is read.
     * The download runs in a process of its own and goes only as fast as the stream is read.
+    * A reader that doesn't ask for the next chunk within `:stream_idle_timeout` ends the download, and its next read
+      raises `Fil.UnavailableError` with `reason: :idle_timeout`.
     * `offset:` and `length:` are clamped to the size from Get Blob Properties. An empty range downloads nothing.
     * `verify_checksum: true` computes the checksum while streaming.
     * The content type a copy across disks keeps is the one from Get Blob Properties, so a blob written without
@@ -328,6 +340,7 @@ defmodule Fil.Adapter.AzureBlob do
     :account_key,
     :sas_token,
     :block_size,
+    :stream_idle_timeout,
     :req_options,
     max_blocks: @max_blocks,
     retry_delay: @retry_delay,
@@ -429,6 +442,7 @@ defmodule Fil.Adapter.AzureBlob do
       account_key: parsed[:account_key],
       sas_token: parse_sas_token(opts[:sas_token]),
       block_size: opts[:block_size],
+      stream_idle_timeout: opts[:stream_idle_timeout],
       req_options: opts[:req_options]
     }
   end
@@ -566,7 +580,8 @@ defmodule Fil.Adapter.AzureBlob do
       {range, size} ->
         get = &get_into(state, key, range, &1)
         # The label shows in `:observer` and crash reports. The key names the file, and nothing else goes in.
-        {:ok, Download.stream({__MODULE__, :stream, key}, get, check, &verify_download!/2), %{stat | size: size}}
+        stream = Download.stream({__MODULE__, :stream, key}, get, check, &verify_download!/2, state.stream_idle_timeout)
+        {:ok, stream, %{stat | size: size}}
     end
   end
 

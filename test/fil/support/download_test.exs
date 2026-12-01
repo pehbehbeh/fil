@@ -19,7 +19,7 @@ defmodule Fil.Support.DownloadTest do
       end)
     end)
 
-    relay = %Download{to: self(), ref: make_ref(), monitor: make_ref()}
+    relay = %Download{to: self(), ref: make_ref(), monitor: make_ref(), idle_timeout: :infinity}
 
     assert {:ok, %{status: 500, body: body}} =
              Req.get("http://storage.test/a.txt",

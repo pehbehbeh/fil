@@ -29,6 +29,7 @@ defmodule Fil.Adapter.S3Test do
         public_endpoint: "http://localhost:9090",
         path_style: false,
         part_size: 2 * @part,
+        stream_idle_timeout: 1_000,
         req_options: [receive_timeout: 1_000]
       ]
 
@@ -80,6 +81,14 @@ defmodule Fil.Adapter.S3Test do
 
       assert {:ok, "content"} = Fil.read(disk, "a.txt")
       assert request!().query_params == %{"extra" => "1"}
+    end
+
+    test "rejects a stream_idle_timeout that isn't a positive integer or :infinity" do
+      for timeout <- [-1, 0, 1.5, "60000"] do
+        assert_raise ArgumentError, ~r/invalid value for :stream_idle_timeout/, fn ->
+          Fil.disk(adapter: S3, bucket: "b", stream_idle_timeout: timeout)
+        end
+      end
     end
 
     test "rejects req_options that aren't a keyword list" do
@@ -1242,6 +1251,73 @@ defmodule Fil.Adapter.S3Test do
       monitor = Process.monitor(download)
       assert_receive {:DOWN, ^monitor, :process, ^download, _reason}
       refute_received _leftover
+    end
+
+    test "a reader idle for longer than :stream_idle_timeout ends the download and gets Fil.UnavailableError" do
+      disk = disk(stream_idle_timeout: 50)
+      test = self()
+
+      Req.Test.verify!(__MODULE__)
+      Req.Test.expect(__MODULE__, &send_resp(&1, 200, ""))
+
+      Req.Test.expect(__MODULE__, fn conn ->
+        send(test, {:download, self()})
+        reply(conn, response(200, ["a", "b", "c"]))
+      end)
+
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      error =
+        assert_raise Fil.UnavailableError, fn ->
+          Enum.each(stream, fn "a" ->
+            assert_received {:download, download}
+            monitor = Process.monitor(download)
+            assert_receive {:DOWN, ^monitor, :process, ^download, _reason}, 1_000
+          end)
+        end
+
+      assert {error.op, error.path, error.disk, error.reason} == {:read, "a.txt", disk, :idle_timeout}
+    end
+
+    test "a reader that keeps within :stream_idle_timeout gets the whole content, however long it takes" do
+      chunks = Enum.map(1..20, &Integer.to_string/1)
+      stub([response(200), response(200, chunks)])
+
+      disk = disk(stream_idle_timeout: 100)
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      assert stream
+             |> Stream.each(fn _chunk -> Process.sleep(25) end)
+             |> Enum.to_list() == chunks
+    end
+
+    test "stream_idle_timeout: :infinity never ends the download" do
+      test = self()
+
+      Req.Test.verify!(__MODULE__)
+      Req.Test.expect(__MODULE__, &send_resp(&1, 200, ""))
+
+      Req.Test.expect(__MODULE__, fn conn ->
+        send(test, {:download, self()})
+        reply(conn, response(200, ["a", "b"]))
+      end)
+
+      disk = disk(stream_idle_timeout: :infinity)
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      read =
+        Enum.map(stream, fn
+          "a" ->
+            assert_received {:download, download}
+            monitor = Process.monitor(download)
+            refute_receive {:DOWN, ^monitor, :process, ^download, _reason}, 200
+            "a"
+
+          chunk ->
+            chunk
+        end)
+
+      assert read == ["a", "b"]
     end
 
     test "a missing object is asked again with GetObject, for the error code" do

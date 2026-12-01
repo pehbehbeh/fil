@@ -7,31 +7,36 @@ defmodule Fil.Support.Download do
   # memory. With a checksum to check, the chunks update it on the way, and `verify` checks it against the response
   # headers once the download is done.
   #
-  # The reader gets `{ref, :data, chunk}` and answers `{ref, :more}`. If the reader exits, the download stops.
+  # The reader gets `{ref, :data, chunk}` and answers `{ref, :more}`. If the reader exits, the download stops. If it
+  # doesn't answer within the idle timeout, the download sends `{ref, :idle_timeout, error}` and stops, so a reader that
+  # stalls without halting (a slow client behind `Fil.Plug`) can't hold a pooled connection for good.
 
   alias Fil.Support.Checksum
 
-  # The handle the request process relays its chunks with: the reader, the ref of the download's messages, and the
-  # monitor of the reader.
-  @enforce_keys [:to, :ref, :monitor]
-  defstruct [:to, :ref, :monitor]
+  # The handle the request process relays its chunks with: the reader, the ref of the download's messages, the monitor
+  # of the reader, and how long to wait for the reader to ask for the next chunk.
+  @enforce_keys [:to, :ref, :monitor, :idle_timeout]
+  defstruct [:to, :ref, :monitor, :idle_timeout]
 
   @error_body_limit 256 * 1024
 
-  @type t :: %__MODULE__{to: pid(), ref: reference(), monitor: reference()}
+  @type t :: %__MODULE__{to: pid(), ref: reference(), monitor: reference(), idle_timeout: timeout()}
 
   @typedoc "The checksum a download computes: `nil`, or a map whose `:checksum` is a `Fil.Support.Checksum` state."
   @type check :: %{required(:checksum) => Checksum.state(), optional(atom()) => term()} | nil
 
+  @type get :: (t() -> {:ok, map()} | {:error, Exception.t()})
+
   @doc """
   The stream. `get` gets the handle, sends the request with `into(handle, range)` as Req's `into:`, and returns
   `{:ok, headers}` or `{:error, exception}`, which the stream raises. `label` names the download process in `:observer`
-  and crash reports. `verify` gets the check and the response headers, and raises on a mismatch.
+  and crash reports. `verify` gets the check and the response headers, and raises on a mismatch. A reader that doesn't
+  ask for the next chunk within `idle_timeout` ends the download, and its next read raises `Fil.UnavailableError` with
+  `reason: :idle_timeout`.
   """
-  @spec stream(term(), (t() -> {:ok, map()} | {:error, Exception.t()}), check(), (check(), map() -> term())) ::
-          Enumerable.t()
-  def stream(label, get, check, verify) do
-    Stream.resource(fn -> start(label, get, check, verify) end, &next_chunk/1, &stop/1)
+  @spec stream(term(), get(), check(), (check(), map() -> term()), timeout()) :: Enumerable.t()
+  def stream(label, get, check, verify, idle_timeout) do
+    Stream.resource(fn -> start(label, get, check, verify, idle_timeout) end, &next_chunk/1, &stop/1)
   end
 
   @doc """
@@ -111,16 +116,20 @@ defmodule Fil.Support.Download do
     {Req.Response.put_private(response, :fil_cut, cut), cut, IO.iodata_length(parts)}
   end
 
-  defp relay(%__MODULE__{to: to, ref: ref, monitor: monitor}, chunk) do
+  defp relay(%__MODULE__{to: to, ref: ref, monitor: monitor, idle_timeout: idle_timeout}, chunk) do
     send(to, {ref, :data, chunk})
 
     receive do
       {^ref, :more} -> :ok
       {:DOWN, ^monitor, :process, _pid, _reason} -> exit(:normal)
+    after
+      idle_timeout ->
+        send(to, {ref, :idle_timeout, %Fil.UnavailableError{reason: :idle_timeout}})
+        exit(:normal)
     end
   end
 
-  defp start(label, get, check, verify) do
+  defp start(label, get, check, verify, idle_timeout) do
     reader = self()
     ref = make_ref()
     # `$callers` lets the download find what the reader was allowed, such as a `Req.Test` stub.
@@ -130,14 +139,24 @@ defmodule Fil.Support.Download do
       spawn_monitor(fn ->
         Process.set_label(label)
         Process.put(:"$callers", callers)
-        relay = %__MODULE__{to: reader, ref: ref, monitor: Process.monitor(reader)}
+        relay = %__MODULE__{to: reader, ref: ref, monitor: Process.monitor(reader), idle_timeout: idle_timeout}
         send(reader, {ref, :done, get.(relay)})
       end)
 
     %{pid: pid, monitor: monitor, ref: ref, check: check, verify: verify}
   end
 
-  defp next_chunk(%{pid: pid, monitor: monitor, ref: ref} = download) do
+  # The download sends its next chunk before it waits for the reader, so when it gave up waiting, that chunk is in the
+  # mailbox ahead of the timeout and must not be read first.
+  defp next_chunk(%{ref: ref} = download) do
+    receive do
+      {^ref, :idle_timeout, error} -> raise error
+    after
+      0 -> await_chunk(download)
+    end
+  end
+
+  defp await_chunk(%{pid: pid, monitor: monitor, ref: ref} = download) do
     receive do
       {^ref, :data, chunk} ->
         send(pid, {ref, :more})
