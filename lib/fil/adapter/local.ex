@@ -599,7 +599,10 @@ defmodule Fil.Adapter.Local do
       |> Path.join(path)
       |> Path.expand()
 
-    if full == root or String.starts_with?(full, root <> "/") do
+    # Trimmed, so the root `/` doesn't become `//`, which no expanded path starts with.
+    jail = String.trim_trailing(root, "/") <> "/"
+
+    if full == root or String.starts_with?(full, jail) do
       {:ok, full}
     else
       {:error, :ebadpath}
