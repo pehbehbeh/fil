@@ -35,6 +35,10 @@ defmodule Fil.Op do
   # the function that reads the whole file (see `ranged_read/2`).
   @ranged {__MODULE__, :ranged}
 
+  # The operations that take the root as what it is, a directory. Every other one takes a file (see
+  # `check_not_root/3`), so a new operation is refused at the root unless it's listed here.
+  @directory_ops [:stat, :ls, :rm_rf]
+
   @enforce_keys [:disk, :name, :path]
   defstruct [:disk, :name, :path, :dest, :content, :result, streaming: false, options: [], private: %{}]
 
@@ -575,7 +579,8 @@ defmodule Fil.Op do
   # The end of the chain. The paths are normalized again, so a plugin that rewrites one can't escape the disk root.
   defp adapter(%__MODULE__{} = op, caller) do
     with {:ok, path} <- Fil.Support.Path.normalize(op.path),
-         {:ok, dest} <- normalize_dest(op.dest) do
+         {:ok, dest} <- normalize_dest(op.dest),
+         :ok <- check_not_root(op.name, path, dest) do
       op = found_size(%{op | path: path, dest: dest}, caller)
 
       result =
@@ -585,9 +590,18 @@ defmodule Fil.Op do
 
       ranged_read(%{op | result: result}, caller)
     else
-      {:error, :ebadpath} -> %{op | result: {:error, put_context(%Fil.InvalidPathError{reason: :ebadpath}, caller)}}
+      {:error, :ebadpath} ->
+        %{op | result: {:error, put_context(%Fil.InvalidPathError{reason: :ebadpath}, caller)}}
+
+      {:error, :eisdir} ->
+        %{op | result: {:error, put_context(%Fil.InvalidPathError{reason: :eisdir, path: "."}, caller)}}
     end
   end
+
+  # The root is a directory on every disk. On an object store its name is the bucket's or the prefix's own, so a delete
+  # of it would be a DeleteBucket, a copy onto it a CreateBucket, and a read or a signed URL the bucket's listing.
+  defp check_not_root(name, _path, _dest) when name in @directory_ops, do: :ok
+  defp check_not_root(_name, path, dest), do: if("." in [path, dest], do: {:error, :eisdir}, else: :ok)
 
   # `Fil.write/4` found the size of the caller's stream (a `Fil.Support.Sized`) and checks the stream against it
   # itself. A plugin that replaced the stream and left that size as it was doesn't know the size of its own stream, so

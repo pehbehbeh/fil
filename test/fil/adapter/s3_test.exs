@@ -1872,7 +1872,6 @@ defmodule Fil.Adapter.S3Test do
       end
 
       assert disposition.("docs/../cv.pdf", disposition: :attachment) == ~s(attachment; filename="cv.pdf")
-      assert disposition.("", disposition: :attachment) == "attachment"
 
       assert_raise ArgumentError, ~r/can't be empty/, fn ->
         Fil.signed_url(disk(), "cv.pdf", disposition: {:attachment, ""})

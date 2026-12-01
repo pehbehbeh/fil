@@ -1034,6 +1034,31 @@ defmodule Fil.AdapterCase do
         assert Fil.dir?(disk, ".")
       end
 
+      test "the root is a directory, so reading, writing, removing, copying, moving or signing it as a file is :eisdir",
+           %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+
+        for result <- [
+              Fil.read(disk, "."),
+              Fil.stream(disk, "."),
+              Fil.write(disk, ".", "x"),
+              Fil.rm(disk, "."),
+              Fil.cp(disk, "a.txt", "."),
+              Fil.rename(disk, "a.txt", "."),
+              Fil.cp(disk, ".", "b.txt"),
+              Fil.rename(disk, ".", "b.txt"),
+              Fil.url(disk, "."),
+              Fil.signed_url(disk, "."),
+              Fil.signed_upload(disk, ".")
+            ] do
+          assert {:error, %Fil.InvalidPathError{reason: :eisdir, path: "."}} = result
+        end
+
+        assert Fil.read(disk, "a.txt") == {:ok, "a"}
+        refute Fil.exists?(disk, "b.txt")
+        assert Fil.dir?(disk, ".")
+      end
+
       test "exists? with a type, regular? and dir?", %{disk: disk} do
         assert {:ok, leaf} = Fil.write(disk, "tree/leaf.txt", "leaf")
         tree = Fil.ref(disk, "tree")
