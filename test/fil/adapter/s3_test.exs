@@ -155,7 +155,13 @@ defmodule Fil.Adapter.S3Test do
       assert {:ok, refs} = Fil.ls(disk, "photos")
 
       assert Enum.map(refs, & &1.path) == ["photos/2026", "photos/a.jpg"]
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "uploads/photos/", "delimiter" => "/"}
+
+      assert request!().query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "uploads/photos/",
+               "delimiter" => "/"
+             }
     end
 
     test "the disk root lists the root prefix" do
@@ -164,7 +170,13 @@ defmodule Fil.Adapter.S3Test do
       disk = disk(root: "uploads")
 
       assert {:ok, []} = Fil.ls(disk)
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "uploads/", "delimiter" => "/"}
+
+      assert request!().query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "uploads/",
+               "delimiter" => "/"
+             }
     end
 
     test "rm_rf deletes by full key" do
@@ -177,7 +189,7 @@ defmodule Fil.Adapter.S3Test do
       [file, list, delete] = requests()
 
       assert file.request_path == "/uploads/photos"
-      assert list.query_params == %{"list-type" => "2", "prefix" => "uploads/photos/"}
+      assert list.query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "uploads/photos/"}
       assert delete.request_path == "/uploads/photos/a.jpg"
     end
 
@@ -1439,10 +1451,16 @@ defmodule Fil.Adapter.S3Test do
 
       [first, second] = requests()
 
-      assert first.query_params == %{"list-type" => "2", "prefix" => "photos/", "delimiter" => "/"}
+      assert first.query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "photos/",
+               "delimiter" => "/"
+             }
 
       assert second.query_params == %{
                "list-type" => "2",
+               "encoding-type" => "url",
                "prefix" => "photos/",
                "delimiter" => "/",
                "continuation-token" => "1ueGcxLPRx1Tr"
@@ -1468,7 +1486,7 @@ defmodule Fil.Adapter.S3Test do
 
       assert {:ok, _} = Fil.ls(disk(), "photos", recursive: true)
 
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "photos/"}
+      assert request!().query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "photos/"}
     end
 
     test "the disk root lists without a prefix" do
@@ -1476,7 +1494,12 @@ defmodule Fil.Adapter.S3Test do
 
       assert {:ok, _} = Fil.ls(disk())
 
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "", "delimiter" => "/"}
+      assert request!().query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "",
+               "delimiter" => "/"
+             }
     end
 
     test "skips the directory marker object" do
@@ -1501,6 +1524,15 @@ defmodule Fil.Adapter.S3Test do
       stub([response(200, "not xml at all")])
 
       assert {:error, %Fil.UnavailableError{reason: :invalid_xml}} = Fil.ls(disk(), "photos")
+    end
+
+    test "asks for URL-encoded keys and decodes them, so a key with a control character doesn't break the listing" do
+      stub([response(200, list_url_encoded())])
+
+      assert {:ok, refs} = Fil.ls(disk(), "photos")
+
+      assert Enum.map(refs, & &1.path) == ["photos/a b+c.jpg", "photos/sub dir"]
+      assert request!().query_params["encoding-type"] == "url"
     end
   end
 
@@ -1538,7 +1570,14 @@ defmodule Fil.Adapter.S3Test do
 
       assert [request] = requests()
       assert request.method == "GET"
-      assert request.query_params == %{"list-type" => "2", "prefix" => "photos/", "delimiter" => "/", "max-keys" => "2"}
+
+      assert request.query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "photos/",
+               "delimiter" => "/",
+               "max-keys" => "2"
+             }
 
       stub([response(200, empty_list())])
       refute Fil.dir?(disk(), "a.jpg")
@@ -1593,7 +1632,7 @@ defmodule Fil.Adapter.S3Test do
       [file, list, first, second] = requests()
 
       assert {file.method, file.request_path} == {"HEAD", "/photos"}
-      assert list.query_params == %{"list-type" => "2", "prefix" => "photos/"}
+      assert list.query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "photos/"}
       assert Enum.map([first, second], & &1.method) == ["DELETE", "DELETE"]
 
       assert Enum.map([first, second], & &1.request_path) == [
@@ -1626,7 +1665,7 @@ defmodule Fil.Adapter.S3Test do
       [file, list] = requests()
 
       assert {file.method, file.request_path} == {"HEAD", "/photos"}
-      assert list.query_params == %{"list-type" => "2", "prefix" => "photos/"}
+      assert list.query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "photos/"}
     end
 
     test "stops at the first key it cannot delete" do
@@ -2323,6 +2362,21 @@ defmodule Fil.Adapter.S3Test do
       <IsTruncated>#{next != nil}</IsTruncated>
       #{token}
       #{contents}
+    </ListBucketResult>
+    """
+  end
+
+  # What S3 sends with `encoding-type=url`: names percent-encoded, with `+` for a space.
+  defp list_url_encoded do
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult>
+      <Prefix>photos%2F</Prefix>
+      <EncodingType>url</EncodingType>
+      <IsTruncated>false</IsTruncated>
+      <Contents><Key>photos/a+b%2Bc.jpg</Key><Size>1</Size></Contents>
+      <Contents><Key>photos/x%01y.jpg</Key><Size>1</Size></Contents>
+      <CommonPrefixes><Prefix>photos/sub+dir/</Prefix></CommonPrefixes>
     </ListBucketResult>
     """
   end
