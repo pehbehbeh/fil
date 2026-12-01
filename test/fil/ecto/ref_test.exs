@@ -234,6 +234,18 @@ defmodule Fil.Ecto.RefTest do
       assert changeset.changes.avatar.path == "b.png"
       assert paths(changeset.changes.photos) == ["b.png", "a.png"]
     end
+
+    test "sees the same path on another disk as a change", %{disk: disk} do
+      user = %User{avatar: Fil.ref(disk, "a.png")}
+      elsewhere = Fil.ref(Storage.other(), "a.png")
+
+      changeset =
+        user
+        |> change()
+        |> put_change(:avatar, elsewhere)
+
+      assert changeset.changes.avatar == elsewhere
+    end
   end
 
   describe "dump" do

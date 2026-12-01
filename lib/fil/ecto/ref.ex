@@ -82,8 +82,9 @@ if Code.ensure_loaded?(Ecto.ParameterizedType) do
         types = %{avatar: Ecto.ParameterizedType.init(Fil.Ecto.Ref, disk: &MyApp.Storage.uploads/0)}
         changeset = Ecto.Changeset.cast({%{}, types}, %{avatar: avatar}, [:avatar])
 
-    Two refs are equal when their paths are. Putting back the ref a record loaded, or one to the same path on the disk
-    with other plugins, is no change.
+    Two refs are equal when their paths are and their disks are the same storage (see below). Putting back the ref a
+    record loaded, or one to the same path on the disk with other plugins, is no change. The same path on another disk
+    is a change, which raises at the insert or update.
 
     ## Same storage
 
@@ -221,7 +222,9 @@ if Code.ensure_loaded?(Ecto.ParameterizedType) do
     def dump(_other, _dumper, _params), do: :error
 
     @impl Ecto.ParameterizedType
-    def equal?(%Fil.Ref{path: path}, %Fil.Ref{path: path}, _params), do: true
+    def equal?(%Fil.Ref{disk: disk1, path: path}, %Fil.Ref{disk: disk2, path: path}, _params),
+      do: Fil.Disk.same_storage?(disk1, disk2)
+
     def equal?(term1, term2, _params), do: term1 == term2
 
     # `:dump` stores the path in embeds. The default, `:self`, would put the whole ref into the JSON, disk included.
