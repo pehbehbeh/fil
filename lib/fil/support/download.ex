@@ -16,6 +16,8 @@ defmodule Fil.Support.Download do
   @enforce_keys [:to, :ref, :monitor]
   defstruct [:to, :ref, :monitor]
 
+  @error_body_limit 256 * 1024
+
   @type t :: %__MODULE__{to: pid(), ref: reference(), monitor: reference()}
 
   @typedoc "The checksum a download computes: `nil`, or a map whose `:checksum` is a `Fil.Support.Checksum` state."
@@ -58,8 +60,9 @@ defmodule Fil.Support.Download do
   @doc """
   The `into:` function for Req that relays the body of a `200`, or with `range`, of a `206`. A server that ignores the
   `Range` header answers with a `200` and the whole object, and only the range of it is relayed: the download stops
-  once that's through. A function, because Req hands a collectable only the body of a `200`. The body of any other
-  response, an error, is collected as the response body, as without `into:`.
+  once that's through. A `206` that sends more than the range is cut and stopped as well. A function, because Req hands
+  a collectable only the body of a `200`. The body of any other response, an error, is collected as the response body,
+  as without `into:`, up to 256 KiB.
   """
   @spec into(t(), Fil.Support.ByteRange.t() | nil) ::
           ({:data, binary()}, {Req.Request.t(), Req.Response.t()} -> {:cont | :halt, term()})
@@ -67,19 +70,22 @@ defmodule Fil.Support.Download do
     fn {:data, chunk}, acc -> receive_chunk(acc, chunk, relay, range) end
   end
 
-  defp receive_chunk({request, %{status: 206} = response}, chunk, relay, range) when range != nil do
-    relay(relay, chunk)
-    {:cont, {request, response}}
+  # A `206` starts at the range, so only its length is cut: a server that sends more would make the stream longer than
+  # the size it reported. Halting closes the connection, so only a `206` that goes past the range is stopped.
+  defp receive_chunk({request, %{status: 206} = response}, chunk, relay, {_offset, length}) do
+    {response, _cut, relayed} = relay_range(response, chunk, relay, {0, length})
+
+    if relayed < byte_size(chunk) do
+      {:halt, {request, response}}
+    else
+      {:cont, {request, response}}
+    end
   end
 
   defp receive_chunk({request, %{status: 200} = response}, chunk, relay, range) when range != nil do
-    {parts, cut} = Fil.Support.ByteRange.cut(chunk, Req.Response.get_private(response, :fil_cut, range))
-    Enum.each(parts, &relay(relay, &1))
-    response = Req.Response.put_private(response, :fil_cut, cut)
-
-    case cut do
-      {_skip, 0} -> {:halt, {request, response}}
-      _more -> {:cont, {request, response}}
+    case relay_range(response, chunk, relay, range) do
+      {response, {_skip, 0}, _relayed} -> {:halt, {request, response}}
+      {response, _cut, _relayed} -> {:cont, {request, response}}
     end
   end
 
@@ -88,8 +94,21 @@ defmodule Fil.Support.Download do
     {:cont, {request, response}}
   end
 
+  # Every real error body fits in the cap, so a larger one is cut there and its download stopped.
   defp receive_chunk({request, response}, chunk, _relay, _range) do
-    {:cont, {request, %{response | body: response.body <> chunk}}}
+    body = response.body <> chunk
+
+    if byte_size(body) < @error_body_limit do
+      {:cont, {request, %{response | body: body}}}
+    else
+      {:halt, {request, %{response | body: binary_part(body, 0, @error_body_limit)}}}
+    end
+  end
+
+  defp relay_range(response, chunk, relay, range) do
+    {parts, cut} = Fil.Support.ByteRange.cut(chunk, Req.Response.get_private(response, :fil_cut, range))
+    Enum.each(parts, &relay(relay, &1))
+    {Req.Response.put_private(response, :fil_cut, cut), cut, IO.iodata_length(parts)}
   end
 
   defp relay(%__MODULE__{to: to, ref: ref, monitor: monitor}, chunk) do
