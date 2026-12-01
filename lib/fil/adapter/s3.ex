@@ -170,11 +170,13 @@ defmodule Fil.Adapter.S3 do
     * With `if_exists: :error`, sends `If-None-Match: *`. AWS checks it on copies since October 2025, and RustFS 1.0.0
       does too.
     * Copying a directory returns a `Fil.NotFoundError`.
+    * A file over 5 GiB, the largest CopyObject, is copied in parts. See [Copies over 5 GiB](#module-copies-over-5-gib).
     * A copy of a file uploaded in parts gets a new checksum of the whole file, and doesn't keep the one of the parts.
+      That holds up to 5 GiB, see [Copies over 5 GiB](#module-copies-over-5-gib) for larger ones.
 
   ### `Fil.rename/4`
 
-    * Uses CopyObject, then DeleteObject.
+    * Uses CopyObject (in parts over 5 GiB, as `Fil.cp/4` does), then DeleteObject.
     * A copy that fails (with `if_exists: :error` too) fails before the source is deleted.
     * The DeleteObject removes whatever is at the source by then, so a write that replaces the source between the two
       requests is lost.
@@ -257,6 +259,27 @@ defmodule Fil.Adapter.S3 do
   and those of AWS's tools do. Other objects, and objects on a server that ignores `partNumber` (RustFS 1.0.0 does),
   are read without a check. Use `:crc32` for large streams if you need the checksum of the file later.
 
+  ### Copies over 5 GiB
+
+  A CopyObject copies at most 5 GiB. AWS refuses a larger one with `400 InvalidRequest`, and other servers may answer
+  `EntityTooLarge` or another `400`. After such an answer, `Fil.cp/4` and `Fil.rename/4` send a HeadObject to the
+  source, and copy a source over 5 GiB in parts instead. The size from the HeadObject decides, not the error code, and a
+  copy up to 5 GiB still costs one request:
+
+    * CreateMultipartUpload, with the content type, the `x-amz-meta-*` metadata, `cache-control`,
+      `content-disposition` and `content-encoding` from the HeadObject, as a CopyObject keeps them. Tags aren't copied
+    * UploadPartCopy for each byte range (`x-amz-copy-source-range`), in parts of 512 MiB, or larger ones to stay within
+      10,000 parts. `:part_size` doesn't apply, because a copied part never passes through `Fil`. Each part sends the
+      ETag from the HeadObject in `x-amz-copy-source-if-match`, so a source that changes during the copy fails it with
+      `Fil.ConflictError`, `reason: :source_changed`. A part that fails with `Fil.UnavailableError` is sent once more,
+      as in an upload in parts
+    * CompleteMultipartUpload, with `If-None-Match: *` for `if_exists: :error`, so a copy that finds the destination
+      fails only after the parts are copied
+
+  A failed copy aborts the upload, as a failed upload in parts does. The copy's ETag ends in `-` and the number of
+  parts, and the copy doesn't keep the checksum of the source. A source without an ETag isn't copied in parts, and the
+  copy returns the error of the CopyObject.
+
   ### Files a browser runs
 
   S3 sends a file with the content type it was stored with and without a `content-disposition` (unless the file was
@@ -311,6 +334,7 @@ defmodule Fil.Adapter.S3 do
   | `BucketAlreadyExists`: the name belongs to another AWS account | `Fil.AlreadyExistsError` |
   | `412`, or a `409` without a code | `Fil.AlreadyExistsError` |
   | `NoSuchUpload`: an upload in parts was aborted from outside, by a lifecycle rule, say | `Fil.ConflictError` |
+  | a source that changed during a copy over 5 GiB | `Fil.ConflictError`, `reason: :source_changed` |
   | `BadDigest` | `Fil.ChecksumMismatchError` |
   | a body that doesn't match its stored checksum | `Fil.ChecksumMismatchError`, `reason: :checksum_mismatch` |
   | a signed URL or upload on a disk without credentials | `Fil.UnsupportedError`, `reason: :missing_credentials` |
@@ -320,7 +344,7 @@ defmodule Fil.Adapter.S3 do
   | `SlowDown`, `OperationAborted`, `InternalError`, `ServiceUnavailable` | `Fil.UnavailableError` |
   | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing or upload ID | `Fil.UnavailableError` |
-  | an uploaded part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
+  | an uploaded or copied part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
   | anything else, such as an unmapped code inside the `200` of a CopyObject or a completion | `Fil.UnknownError` |
 
   `region` comes from the `x-amz-bucket-region` header, or else from the `<Region>` of the error body. These responses
@@ -699,8 +723,7 @@ defmodule Fil.Adapter.S3 do
     result =
       case Client.request(state, :put, ObjectStore.key(state, dest), headers: headers) do
         {:ok, %{status: 200} = response} -> Client.xml_result(response)
-        {:ok, %{status: 400} = response} -> copy_error(state, src, Client.error(response))
-        {:ok, response} -> {:error, Client.error(response)}
+        {:ok, response} -> copy_error(state, src, dest, response, opts)
         {:error, reason} -> {:error, reason}
       end
 
@@ -708,14 +731,34 @@ defmodule Fil.Adapter.S3 do
   end
 
   # AWS answers a missing source with `404 NoSuchKey`, but some S3-compatible servers (SeaweedFS) send a plain 400, so
-  # an unexplained 400 is checked against the source.
-  defp copy_error(state, src, %Fil.UnknownError{} = error), do: check_source(state, src, error)
-  defp copy_error(_state, _src, error), do: {:error, error}
+  # an unexplained 400 is checked against the source. So is `EntityTooLarge`: a source over 5 GiB is copied in parts.
+  # AWS refuses such a copy with `400 InvalidRequest`, and other servers may say it differently, so the size from the
+  # HeadObject decides, not the code.
+  defp copy_error(state, src, dest, %{status: status} = response, opts) do
+    case Client.error(response) do
+      %Fil.UnknownError{} = error when status == 400 -> check_source(state, src, dest, error, opts)
+      %Fil.InvalidContentError{reason: "EntityTooLarge"} = error -> check_source(state, src, dest, error, opts)
+      error -> {:error, error}
+    end
+  end
 
-  defp check_source(state, src, error) do
+  defp check_source(state, src, dest, error, opts) do
     case Client.request(state, :head, ObjectStore.key(state, src)) do
       {:ok, %{status: 404}} -> {:error, %Fil.NotFoundError{reason: {:http_status, 404}}}
+      {:ok, %{status: 200} = head} -> copy_large(state, src, dest, head, error, opts)
       _other -> {:error, error}
+    end
+  end
+
+  # Without an ETag, a source that changes during a copy in parts would go unnoticed.
+  defp copy_large(state, src, dest, head, error, opts) do
+    size = ObjectStore.content_length(head)
+    etag = ObjectStore.header(head.headers, "etag")
+
+    if is_integer(size) and size > @max_put and etag != nil do
+      MultipartUpload.copy(state, Client.copy_source(state, src), ObjectStore.key(state, dest), head, opts)
+    else
+      {:error, error}
     end
   end
 
