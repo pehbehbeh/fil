@@ -336,6 +336,29 @@ defmodule Fil.Adapter.S3Test do
       stub([response(400, error_xml("InvalidArgument"), [{"x-amz-bucket-region", "us-east-1"}])])
       assert {:error, %Fil.UnknownError{reason: "InvalidArgument"}} = Fil.read(disk(), "a.txt")
     end
+
+    test "the disk's own region is never a wrong region" do
+      own = [{"x-amz-bucket-region", "eu-central-1"}]
+
+      stub([response(400, "", own)])
+      assert {:error, %Fil.UnknownError{reason: {:http_status, 400}}} = Fil.stat(disk(), "a.txt")
+
+      stub([response(400, "Bad Request", own)])
+      assert {:error, %Fil.UnknownError{reason: {:http_status, 400}}} = Fil.read(disk(), "a.txt")
+
+      stub([response(301, "", own)])
+      assert {:error, %Fil.UnknownError{reason: {:http_status, 301}}} = Fil.read(disk(), "a.txt")
+    end
+
+    test "AuthorizationHeaderMalformed names the region in its body when the header is missing" do
+      body = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <Error><Code>AuthorizationHeaderMalformed</Code><Region>us-west-2</Region><RequestId>ABC</RequestId></Error>
+      """
+
+      stub([response(400, body)])
+      assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.read(disk(), "a.txt")
+    end
   end
 
   describe "create_bucket/2" do
