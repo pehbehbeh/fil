@@ -1597,11 +1597,12 @@ defmodule Fil.AdapterCase do
         refute Map.has_key?(plain, "if-none-match")
       end
 
-      test "a signed upload says when it expires", %{disk: disk} do
-        assert {:ok, %{method: :put, fields: [], expires_at: expires_at}} =
+      test "a signed upload says when it was signed and when it expires", %{disk: disk} do
+        assert {:ok, %{method: :put, fields: [], signed_at: signed_at, expires_at: expires_at}} =
                  Fil.signed_upload(disk, "a.png", expires_in: 300)
 
-        assert_in_delta DateTime.diff(expires_at, DateTime.utc_now()), 300, 5
+        assert DateTime.diff(expires_at, signed_at) == 300
+        assert DateTime.compare(signed_at, DateTime.utc_now()) != :gt
 
         for {name, value} <- [content_type: "image/png", size: 3, if_exists: :error] do
           assert_raise ArgumentError, ~r/unknown options/, fn ->

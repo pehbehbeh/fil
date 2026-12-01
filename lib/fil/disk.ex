@@ -23,7 +23,7 @@ defmodule Fil.Disk do
               default: [],
               keys: [
                 expires_in: [
-                  type: {:in, 1..(7 * 24 * 60 * 60)},
+                  type: {:in, 1..Fil.Support.SigningTime.max_expires_in()},
                   doc: "How long the URL stays valid, in seconds. At most 7 days (`604800`), the cap of S3."
                 ],
                 disposition: [
@@ -51,7 +51,7 @@ defmodule Fil.Disk do
               default: [],
               keys: [
                 expires_in: [
-                  type: {:in, 1..(7 * 24 * 60 * 60)},
+                  type: {:in, 1..Fil.Support.SigningTime.max_expires_in()},
                   doc: "How long the upload URL stays valid, in seconds. At most 7 days (`604800`), the cap of S3."
                 ],
                 if_exists: [

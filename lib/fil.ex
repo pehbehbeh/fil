@@ -13,6 +13,7 @@ defmodule Fil do
   alias Fil.Stat
   alias Fil.Support.Checksum
   alias Fil.Support.Content
+  alias Fil.Support.SigningTime
   alias Fil.Support.Sized
   alias Fil.Support.Transfer
 
@@ -51,6 +52,7 @@ defmodule Fil do
     * `:headers`: the headers the client has to send along, as a map of lowercase names to values
     * `:fields`: for `:post`, the form fields that go before the file, as `{name, value}` pairs in the order they're
       sent. The file goes last, as the field `file`. Empty for `:put`
+    * `:signed_at`: when the upload was signed. A file at the path that's older than this isn't the upload's
     * `:expires_at`: when the URL stops working, so a client can ask for a new one instead of failing
 
   Clients have to send exactly what's here: the method, every header and every field. They differ between disks, and
@@ -63,6 +65,7 @@ defmodule Fil do
           url: String.t(),
           headers: %{optional(String.t()) => String.t()},
           fields: [{String.t(), String.t()}],
+          signed_at: DateTime.t(),
           expires_at: DateTime.t()
         }
 
@@ -219,12 +222,10 @@ defmodule Fil do
 
   @url_schema NimbleOptions.new!([])
 
-  @max_expires_in 7 * 24 * 60 * 60
-
   @expires_in_option [
     expires_in: [
-      type: {:in, 1..@max_expires_in},
-      default: 900,
+      type: {:in, 1..SigningTime.max_expires_in()},
+      default: SigningTime.default_expires_in(),
       doc: "How long the URL stays valid, in seconds. At most 7 days (`604800`), the cap of S3."
     ]
   ]
@@ -1109,7 +1110,7 @@ defmodule Fil do
 
     check_disposition!(opts)
     check_query!(opts[:query])
-    signing_opts = put_signing_time(opts)
+    signing_opts = SigningTime.put(opts, DateTime.utc_now())
 
     # The file name for `disposition: :attachment` comes from the normalized path, so `docs/..` doesn't become `..`.
     with {:ok, ref} <- resolve(ref, :signed_url) do
@@ -1147,6 +1148,7 @@ defmodule Fil do
       #=>    url: "https://bucket.s3.eu-central-1.amazonaws.com/avatars/7f3a.png?X-Amz-Algorithm=...",
       #=>    headers: %{"content-type" => "image/png", "if-none-match" => "*"},
       #=>    fields: [],
+      #=>    signed_at: ~U[2026-10-15 12:00:00Z],
       #=>    expires_at: ~U[2026-10-15 12:15:00Z]
       #=>  }}
 
@@ -1192,9 +1194,10 @@ defmodule Fil do
       |> validate!(@signed_upload_schema)
 
     check_query!(opts[:query])
+    signing_opts = SigningTime.put(opts, DateTime.utc_now())
 
     with {:ok, ref} <- resolve(ref, :signed_upload) do
-      run(ref, :signed_upload, opts)
+      run(ref, :signed_upload, signing_opts)
     end
   end
 
@@ -1514,51 +1517,6 @@ defmodule Fil do
 
   defp drop_default_window(defaults, opts) do
     if Keyword.has_key?(opts, :signed_at), do: Keyword.delete(defaults, :window), else: defaults
-  end
-
-  # Adapters get `:signed_at` and `:expires_at` instead of `:expires_in`, so none of them reads the clock and a window
-  # gives the same URL on every call.
-  defp put_signing_time(opts) do
-    {timing, rest} = Keyword.split(opts, [:expires_in, :window, :signed_at])
-    now = System.os_time(:second)
-    {signed_unix, expires_unix} = signing_time(timing[:window], timing[:signed_at], timing[:expires_in], now)
-    signed_at = DateTime.from_unix!(signed_unix)
-    expires_at = DateTime.from_unix!(expires_unix)
-
-    Keyword.merge(rest, signed_at: signed_at, expires_at: expires_at)
-  end
-
-  defp signing_time(nil, nil, expires_in, now), do: {now, now + expires_in}
-
-  defp signing_time(window, nil, expires_in, now) do
-    if window + expires_in > @max_expires_in do
-      raise ArgumentError,
-            "the :window and :expires_in options can be at most #{@max_expires_in} seconds (7 days) together, " <>
-              "got: #{window} and #{expires_in}"
-    end
-
-    start = now - rem(now, window)
-    {start, start + window + expires_in}
-  end
-
-  defp signing_time(nil, %DateTime{} = signed_at, expires_in, now) do
-    signed_at_unix = DateTime.to_unix(signed_at)
-
-    cond do
-      signed_at_unix > now ->
-        raise ArgumentError, "the :signed_at option can't be in the future, got: #{inspect(signed_at)}"
-
-      signed_at_unix + expires_in < now ->
-        raise ArgumentError,
-              "a URL signed at #{inspect(signed_at)} has already expired after #{expires_in} seconds (:expires_in)"
-
-      true ->
-        {signed_at_unix, signed_at_unix + expires_in}
-    end
-  end
-
-  defp signing_time(_window, _signed_at, _expires_in, _now) do
-    raise ArgumentError, "the :window and :signed_at options can't be combined"
   end
 
   defp check_disposition!(opts) do
