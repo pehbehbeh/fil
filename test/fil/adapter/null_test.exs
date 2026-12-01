@@ -156,7 +156,8 @@ defmodule Fil.Adapter.NullTest do
     end
 
     test "with Fil.Plugin.URL, Fil.Plug answers downloads with a 404 and drops uploads", %{disk: disk} do
-      disk = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      disk =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       url = Fil.signed_url!(disk, "a.txt")
       assert {404, _headers, _body} = Fil.AdapterCase.plug_request(disk, :get, url, [])

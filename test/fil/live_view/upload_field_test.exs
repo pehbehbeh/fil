@@ -416,7 +416,9 @@ defmodule Fil.LiveView.UploadFieldTest do
     end
 
     test "shows the progress of a direct upload", %{disk: disk} do
-      signing = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      signing =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+
       view = mount(accept: ~w(.png), external: Fil.LiveView.external(signing))
       input = file_input(view, "#form", :photos, [png("a.png")])
 
@@ -429,7 +431,9 @@ defmodule Fil.LiveView.UploadFieldTest do
     end
 
     test "shows a direct upload whose extension external/2 refuses", %{disk: disk} do
-      signing = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      signing =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+
       view = mount(accept: ~w(.png), external: Fil.LiveView.external(signing))
       input = file_input(view, "#form", :photos, [png("evil.html")])
 

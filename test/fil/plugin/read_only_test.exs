@@ -114,7 +114,7 @@ defmodule Fil.Plugin.ReadOnlyTest do
   end
 
   test "refuses signed uploads and passes URLs", %{disk: disk} do
-    disk = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+    disk = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
     assert disk
            |> Fil.signed_upload("upload.txt")
@@ -127,7 +127,7 @@ defmodule Fil.Plugin.ReadOnlyTest do
   test "after Fil.Plugin.URL, signs an upload whose write it refuses", %{writable: writable} do
     disk =
       writable
-      |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+      |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
       |> ReadOnly.attach()
 
     assert {:ok, upload} = Fil.signed_upload(disk, "upload.txt")

@@ -9,9 +9,9 @@ defmodule Fil.Plugin.URL do
               """
             ],
             secret: [
-              type: :string,
+              type: {:custom, __MODULE__, :validate_secret, []},
               doc: """
-              The key URLs are signed with. Use at least 32 random bytes (`mix phx.gen.secret` prints 64). `Fil.Plug`
+              The key URLs are signed with, at least 32 random bytes (`mix phx.gen.secret` prints 64). `Fil.Plug`
               reads it from the disk, so it's only configured here. Without it, the plugin only builds public URLs, and
               `Fil.signed_url/3` goes to the adapter.
               """
@@ -77,12 +77,24 @@ defmodule Fil.Plugin.URL do
   @spec base_url(Fil.Disk.t()) :: String.t() | nil
   def base_url(%Fil.Disk{} = disk), do: option(disk, :base_url)
 
+  # Validated on every lookup: entries from config are only validated in `call/3`, which `Fil.Plug` never runs.
   defp option(%Fil.Disk{} = disk, name) do
     case Fil.Disk.plugin_opts(disk, __MODULE__) do
-      nil -> nil
-      opts -> Keyword.get(opts, name)
+      nil ->
+        nil
+
+      opts ->
+        opts
+        |> NimbleOptions.validate!(@schema)
+        |> Keyword.get(name)
     end
   end
+
+  @doc false
+  @spec validate_secret(term()) :: {:ok, String.t()} | {:error, String.t()}
+  def validate_secret(secret) when is_binary(secret) and byte_size(secret) >= 32, do: {:ok, secret}
+  def validate_secret(secret) when is_binary(secret), do: {:error, "expected :secret to have at least 32 bytes"}
+  def validate_secret(other), do: {:error, "expected :secret to be a string, got: #{inspect(other)}"}
 
   @doc false
   # Builds a signed URL for `path` under `base_url`. The URL path is signed exactly as it's sent, so `Fil.Plug` can

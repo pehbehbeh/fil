@@ -15,7 +15,7 @@ defmodule Fil.DiskTest do
           signed_upload: [expires_in: 600, if_exists: :error]
         ]
         |> Fil.disk()
-        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       {:ok, disk: disk}
     end
@@ -60,7 +60,7 @@ defmodule Fil.DiskTest do
       disk =
         [adapter: Fil.Adapter.Memory, signed_url: [window: 3600, expires_in: 1800]]
         |> Fil.disk()
-        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       {window_start, windowed} = Fil.WindowHelper.within(3600, fn -> signed_query(disk, "logo.png") end)
       signed_at = System.os_time(:second) - 60

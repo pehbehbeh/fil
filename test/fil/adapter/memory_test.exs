@@ -10,7 +10,7 @@ defmodule Fil.Adapter.MemoryTest do
   def fil_disk(_context) do
     [adapter: Memory, root: "primary"]
     |> Fil.disk()
-    |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+    |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
   end
 
   def fil_nested_disk(_context), do: Fil.disk(adapter: Memory, root: "primary/nested")

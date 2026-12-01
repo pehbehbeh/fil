@@ -440,7 +440,9 @@ defmodule Fil.TelemetryTest do
 
   describe "privacy" do
     test "neither content nor signed URLs are in the events", %{disk: disk} do
-      disk = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      disk =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+
       marker = "content-#{System.unique_integer([:positive])}"
 
       assert {:ok, _} = Fil.write(disk, "a.txt", marker)

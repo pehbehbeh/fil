@@ -27,7 +27,7 @@ defmodule Fil.AdapterCase do
         def fil_disk(%{tmp_dir: tmp_dir}) do
           [adapter: Fil.Adapter.Local, root: Path.join(tmp_dir, "primary")]
           |> Fil.disk()
-          |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+          |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
         end
 
         def fil_nested_disk(%{tmp_dir: tmp_dir}) do

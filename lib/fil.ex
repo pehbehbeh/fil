@@ -1074,7 +1074,10 @@ defmodule Fil do
 
       iex> disk =
       ...>   Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
-      ...>   |> Fil.Plugin.URL.attach(base_url: "http://localhost:4000/storage", secret: "secret")
+      ...>   |> Fil.Plugin.URL.attach(
+      ...>     base_url: "http://localhost:4000/storage",
+      ...>     secret: "a development secret of 32 bytes"
+      ...>   )
       iex> {:ok, url} = Fil.signed_url(disk, "cv.pdf")
       iex> url =~ ~r"^http://localhost:4000/storage/cv.pdf[?]expires=[0-9]+&signature="
       true
@@ -1152,7 +1155,10 @@ defmodule Fil do
 
       iex> disk =
       ...>   Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
-      ...>   |> Fil.Plugin.URL.attach(base_url: "http://localhost:4000/storage", secret: "secret")
+      ...>   |> Fil.Plugin.URL.attach(
+      ...>     base_url: "http://localhost:4000/storage",
+      ...>     secret: "a development secret of 32 bytes"
+      ...>   )
       iex> {:ok, upload} = Fil.signed_upload(disk, "a.png", content_type: "image/png")
       iex> upload.headers
       %{"content-type" => "image/png"}
