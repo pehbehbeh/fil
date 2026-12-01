@@ -232,7 +232,8 @@ defmodule Fil.Adapter.AzureBlob do
   Storage accounts with a hierarchical namespace (Data Lake Storage Gen2) have directories of their own, and the Blob
   API works on them. Such a directory is listed as a directory, and a file written to `a/b.txt` creates `a` too. Unlike
   on a flat account, the directories stay after the files in them are removed, `Fil.rm/3` of a directory with files
-  in it fails, and `Fil.rm_rf/3` removes the files and leaves the directories.
+  in it fails, and `Fil.rm_rf/3` removes the files and leaves the directories. So an empty directory counts for
+  `Fil.dir?/1` there, where on a flat account a directory needs a blob under it.
 
   ### Creating the container
 
