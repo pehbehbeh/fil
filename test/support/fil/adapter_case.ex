@@ -274,14 +274,17 @@ defmodule Fil.AdapterCase do
         assert Fil.read(disk, "deeply/nested/tree/file.txt") == {:ok, "here"}
       end
 
-      test "handles unicode, spaces and dots in paths", %{disk: disk} do
-        paths = ["ünïcödé/ümlaut.txt", "with spaces/a file.txt", "dotted/v1.2.3/notes.txt"]
+      test "handles unicode, spaces, plus signs and dots in paths", %{disk: disk} do
+        paths = ["ünïcödé/ümlaut.txt", "with spaces/a file.txt", "plus/a+b.txt", "dotted/v1.2.3/notes.txt"]
 
         for path <- paths do
           assert {:ok, ref} = Fil.write(disk, path, path)
           assert ref.path == path
           assert Fil.read(disk, path) == {:ok, path}
         end
+
+        assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+        assert Enum.map(listed, & &1.path) == Enum.sort(paths)
       end
 
       test "writes a file whose name is near the filesystem's limit", %{disk: disk} do
