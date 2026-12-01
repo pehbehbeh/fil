@@ -328,9 +328,11 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     takes the file at the path for the upload.
 
     A path the extension check refuses gives the entry the error `{:external_metadata_failure, %{reason: :extension}}`
-    in `Phoenix.Component.upload_errors/2`. Any other error, such as a disk that can't sign URLs, gives
-    `{:external_metadata_failure, %{reason: :error}}` and is logged with `Logger.error/1`. LiveView sends the error to
-    the browser too, so it holds no message, which would name the disk and the path.
+    in `Phoenix.Component.upload_errors/2`. An upload `Fil.Plugin.Validation` refuses when it's signed gives
+    `%{reason: :extension}`, `%{reason: :content_type}`, `%{reason: :too_large, max_size: max}` or
+    `%{reason: :too_small, min_size: min}` in the same tuple. Any other error, such as a disk that can't sign URLs,
+    gives `{:external_metadata_failure, %{reason: :error}}` and is logged with `Logger.error/1`. LiveView sends the
+    error to the browser too, so it holds no message, which would name the disk and the path.
 
     ## Options
 
@@ -626,9 +628,14 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
         {:error, error} -> {:noreply, put_flash(socket, :error, translate_error(Fil.LiveView.upload_error(error)))}
 
     - "The file is larger than %{max}": `:too_large`, and a `Fil.InvalidContentError` with `reason: :too_large` or
-      `"EntityTooLarge"`. Without the upload, "The file is too large".
-    - "This type of file isn't accepted": `:not_accepted`, a `Fil.InvalidContentError` with `reason: :extension`, and
-      `{:external_metadata_failure, %{reason: :extension}}`.
+      `"EntityTooLarge"`. Without the upload, "The file is too large". With `reason: {:too_large, max}` from
+      `Fil.Plugin.Validation`, or `{:external_metadata_failure, %{reason: :too_large, max_size: max}}` from a direct
+      upload, it names that `max`.
+    - "The file is smaller than %{min}": a `Fil.InvalidContentError` with `reason: {:too_small, min}` and an integer
+      `min`, and `{:external_metadata_failure, %{reason: :too_small, min_size: min}}`.
+    - "This type of file isn't accepted": `:not_accepted`, a `Fil.InvalidContentError` with `reason: :extension` or
+      Validation's `{:extension, _}`, `{:content_type, _}` and `{:content_type_mismatch, _, _}`, and
+      `{:external_metadata_failure, %{reason: reason}}` with `:extension` or `:content_type`.
     - "You can upload at most %{count} file(s)": `:too_many_files`. Without the upload, "Too many files".
     - "A file with this name already exists": any other `Fil.AlreadyExistsError`. Paths from `filename/1` never
       collide, so it comes from a `:path` of your own.
@@ -644,6 +651,14 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
         {"The file is larger than %{max}", [max: "5 MB", max_file_size: 5_000_000]}
         iex> Fil.LiveView.upload_error(:too_many_files, upload)
         {"You can upload at most %{count} file(s)", [count: 3]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_large, 1_000_000}}, upload)
+        {"The file is larger than %{max}", [max: "1 MB", max_file_size: 1_000_000]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_small, 1000}})
+        {"The file is smaller than %{min}", [min: "1 KB", min_size: 1000]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_small, {100, 100}}})
+        {"The file couldn't be uploaded", []}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:content_type_mismatch, "image/png", nil}})
+        {"This type of file isn't accepted", []}
         iex> Fil.LiveView.upload_error(%Fil.AlreadyExistsError{})
         {"A file with this name already exists", []}
         iex> Fil.LiveView.upload_error(%Fil.AlreadyExistsError{reason: :before_upload})
@@ -882,8 +897,20 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     end
 
     # LiveView sends the error meta to the browser, so it holds only a reason, and the message, which names the disk and
-    # the path, goes to the log. A refused extension comes from the user's file, so it isn't logged.
+    # the path, goes to the log. A file refused for its extension, type or size (by `Fil.Plugin.Validation`) comes from
+    # the user, so it isn't logged.
     defp error_meta(%Fil.InvalidContentError{reason: :extension}), do: %{reason: :extension}
+    defp error_meta(%Fil.InvalidContentError{reason: {:extension, _extension}}), do: %{reason: :extension}
+
+    defp error_meta(%Fil.InvalidContentError{reason: reason})
+         when is_tuple(reason) and elem(reason, 0) in [:content_type, :content_type_mismatch],
+         do: %{reason: :content_type}
+
+    defp error_meta(%Fil.InvalidContentError{reason: {:too_large, max}}) when is_integer(max),
+      do: %{reason: :too_large, max_size: max}
+
+    defp error_meta(%Fil.InvalidContentError{reason: {:too_small, min}}) when is_integer(min),
+      do: %{reason: :too_small, min_size: min}
 
     defp error_meta(error) do
       Logger.error("Fil.LiveView.external/2: " <> Exception.message(error))
