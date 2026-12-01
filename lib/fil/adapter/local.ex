@@ -308,14 +308,21 @@ defmodule Fil.Adapter.Local do
   end
 
   # `File.write/2` writes into the existing file, which keeps its permissions. The temporary file that replaces it
-  # would have the default ones, so a file only its owner could read would become readable to others.
+  # would have the default ones, so a file only its owner could read would become readable to others. A write clears
+  # the setuid and setgid bits, so they're left out. A filesystem that refuses `chmod` (FAT, some network shares) keeps
+  # the default permissions, as before.
   defp write_new(tmp, io, full, chunks) do
     with :ok <- write_chunks(io, chunks) do
       case File.stat(full) do
-        {:ok, %File.Stat{type: :regular, mode: mode}} -> File.chmod(tmp, Bitwise.band(mode, 0o7777))
+        {:ok, %File.Stat{type: :regular, mode: mode}} -> keep_mode(tmp, mode)
         _missing_or_other -> :ok
       end
     end
+  end
+
+  defp keep_mode(tmp, mode) do
+    _ = File.chmod(tmp, Bitwise.band(mode, 0o777))
+    :ok
   end
 
   # `fill` gets the temporary file's path, its open handle and the destination, and writes the content into it.

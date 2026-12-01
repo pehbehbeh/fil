@@ -188,16 +188,19 @@ defmodule Fil.Adapter.LocalTest do
              |> File.ls!() == ["x.txt"]
     end
 
-    test "over a file keep its permissions, like File.write/2", %{disk: disk, tmp_dir: tmp_dir} do
-      assert {:ok, _} = Fil.write(disk, "secret.txt", "old")
+    test "over a file keep its permissions without setuid and setgid, like File.write/2", %{
+      disk: disk,
+      tmp_dir: tmp_dir
+    } do
+      assert {:ok, _} = Fil.write(disk, "run.sh", "old")
+      run = Path.join(tmp_dir, "primary/run.sh")
 
-      secret = Path.join(tmp_dir, "primary/secret.txt")
-      File.chmod!(secret, 0o600)
-
-      for content <- ["new", Stream.map(["streamed"], & &1)] do
-        assert {:ok, _} = Fil.write(disk, "secret.txt", content)
-        assert %File.Stat{mode: mode} = File.stat!(secret)
-        assert Bitwise.band(mode, 0o7777) == 0o600
+      # No umask gives a new file execute bits, so a write that drops the mode can't pass by chance.
+      for {before, kept} <- [{0o700, 0o700}, {0o6750, 0o750}], content <- ["new", Stream.map(["streamed"], & &1)] do
+        File.chmod!(run, before)
+        assert {:ok, _} = Fil.write(disk, "run.sh", content)
+        assert %File.Stat{mode: mode} = File.stat!(run)
+        assert Bitwise.band(mode, 0o7777) == kept
       end
     end
 
