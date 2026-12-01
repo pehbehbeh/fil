@@ -189,6 +189,26 @@ defmodule Fil.Adapter.AzureBlobIntegrationTest do
       assert_raise RuntimeError, "broken", fn -> Fil.write(disk, "broken.bin", broken) end
       refute Fil.exists?(disk, "broken.bin")
     end
+
+    test "lose to a write to the same path that finishes first, with a conflict", %{disk: disk} do
+      # The disk's blocks are 1 MiB, so the racing write runs after two blocks went out uncommitted.
+      racing =
+        "a"
+        |> :binary.copy(AdapterCase.large())
+        |> AdapterCase.chunked(65_536)
+        |> Stream.with_index()
+        |> Stream.map(fn
+          {chunk, 40} ->
+            {:ok, _} = Fil.write(disk, "race.bin", "winner")
+            chunk
+
+          {chunk, _index} ->
+            chunk
+        end)
+
+      assert {:error, %Fil.ConflictError{reason: "InvalidBlockList"}} = Fil.write(disk, "race.bin", racing)
+      assert Fil.read(disk, "race.bin") == {:ok, "winner"}
+    end
   end
 
   # A container SAS, as the portal or `az storage container generate-sas` would make it, signed with Azurite's key.
