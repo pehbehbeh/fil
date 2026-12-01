@@ -251,6 +251,16 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     def error(%Fil.InvalidContentError{reason: reason}, upload) when reason in [:too_large, "EntityTooLarge"],
       do: too_large(upload)
 
+    # The reasons of `Fil.Plugin.Validation`, whose limits may be stricter than the upload's.
+    def error(%Fil.InvalidContentError{reason: {:too_large, max}}, _upload), do: too_large(max)
+
+    def error(%Fil.InvalidContentError{reason: {:too_small, min}}, _upload),
+      do: {"The file is smaller than %{min}", min: Fil.Support.Size.format(min), min_size: min}
+
+    def error(%Fil.InvalidContentError{reason: reason}, _upload)
+        when is_tuple(reason) and elem(reason, 0) in [:extension, :content_type, :content_type_mismatch],
+        do: not_accepted()
+
     def error(:not_accepted, _upload), do: not_accepted()
     def error(%Fil.InvalidContentError{reason: :extension}, _upload), do: not_accepted()
     def error({:external_metadata_failure, %{reason: :extension}}, _upload), do: not_accepted()
@@ -268,9 +278,10 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     def error({:external_metadata_failure, _meta}, _upload), do: {"The upload couldn't be started", []}
     def error(_error, _upload), do: {"The file couldn't be uploaded", []}
 
-    defp too_large(%UploadConfig{max_file_size: max}) do
-      {"The file is larger than %{max}", max: Fil.Support.Size.format(max), max_file_size: max}
-    end
+    defp too_large(%UploadConfig{max_file_size: max}), do: too_large(max)
+
+    defp too_large(max) when is_integer(max),
+      do: {"The file is larger than %{max}", max: Fil.Support.Size.format(max), max_file_size: max}
 
     defp too_large(_upload), do: {"The file is too large", []}
 

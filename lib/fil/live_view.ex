@@ -626,8 +626,11 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
         {:error, error} -> {:noreply, put_flash(socket, :error, translate_error(Fil.LiveView.upload_error(error)))}
 
     - "The file is larger than %{max}": `:too_large`, and a `Fil.InvalidContentError` with `reason: :too_large` or
-      `"EntityTooLarge"`. Without the upload, "The file is too large".
-    - "This type of file isn't accepted": `:not_accepted`, a `Fil.InvalidContentError` with `reason: :extension`, and
+      `"EntityTooLarge"`. Without the upload, "The file is too large". With `reason: {:too_large, max}` from
+      `Fil.Plugin.Validation`, it names that `max`.
+    - "The file is smaller than %{min}": a `Fil.InvalidContentError` with `reason: {:too_small, min}`.
+    - "This type of file isn't accepted": `:not_accepted`, a `Fil.InvalidContentError` with `reason: :extension` or
+      Validation's `{:extension, _}`, `{:content_type, _}` and `{:content_type_mismatch, _, _}`, and
       `{:external_metadata_failure, %{reason: :extension}}`.
     - "You can upload at most %{count} file(s)": `:too_many_files`. Without the upload, "Too many files".
     - "A file with this name already exists": any other `Fil.AlreadyExistsError`. Paths from `filename/1` never
@@ -644,6 +647,12 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
         {"The file is larger than %{max}", [max: "5 MB", max_file_size: 5_000_000]}
         iex> Fil.LiveView.upload_error(:too_many_files, upload)
         {"You can upload at most %{count} file(s)", [count: 3]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_large, 1_000_000}}, upload)
+        {"The file is larger than %{max}", [max: "1 MB", max_file_size: 1_000_000]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_small, 1000}})
+        {"The file is smaller than %{min}", [min: "1 KB", min_size: 1000]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:content_type_mismatch, "image/png", nil}})
+        {"This type of file isn't accepted", []}
         iex> Fil.LiveView.upload_error(%Fil.AlreadyExistsError{})
         {"A file with this name already exists", []}
         iex> Fil.LiveView.upload_error(%Fil.AlreadyExistsError{reason: :before_upload})
