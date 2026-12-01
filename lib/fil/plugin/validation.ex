@@ -268,16 +268,16 @@ defmodule Fil.Plugin.Validation do
   # and its content never comes through here: what the signature can't enforce is refused, or for `:check_declared`,
   # the content type is taken from the signature.
   defp check_presigned(op, opts) do
-    cond do
-      Fil.Plugin.URL.secret(op.disk) != nil ->
+    case Fil.Disk.upload_binding(op.disk) do
+      :fil_plug ->
         :ok
 
-      Fil.Disk.binds_uploads?(op.disk) ->
+      :storage ->
         opts
         |> unchecked_rule(declared_size(op), declared_type(op))
         |> unchecked()
 
-      true ->
+      :none ->
         opts
         |> unchecked_rule(nil, nil)
         |> unchecked()

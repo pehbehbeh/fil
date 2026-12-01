@@ -1154,7 +1154,7 @@ defmodule Fil.PlugTest.OneDisk do
         |> Fil.disk()
         |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret-of-at-least-32-bytes")
 
-      assert Fil.Disk.binds_uploads?(disk)
+      assert Fil.Disk.upload_binding(disk) == :fil_plug
 
       {:ok, %{url: upload}} = Fil.signed_upload(disk, "a.txt", size: 5)
 

@@ -680,6 +680,20 @@ defmodule Fil.LiveViewTest.OneDisk do
       assert Fil.read(disk, "a.png") == {:ok, "png"}
     end
 
+    @tag :tmp_dir
+    test "store_entry/4 refuses another file than the signed one, unless Fil.Plug checked it", %{tmp_dir: tmp_dir} do
+      disk = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
+      meta = LiveViewHelper.direct_meta("a.png")
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 4}
+      Fil.write!(disk, "a.png", "png")
+
+      assert {:error, %Fil.InvalidContentError{reason: :size}} = Fil.LiveView.store_entry(disk, meta, entry)
+
+      signing = URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
+
+      assert {:ok, %Fil.Ref{}} = Fil.LiveView.store_entry(signing, meta, entry)
+    end
+
     test "store_entry/4 stats the file on S3" do
       disk =
         Fil.disk(
