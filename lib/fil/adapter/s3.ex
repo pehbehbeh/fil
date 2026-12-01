@@ -180,7 +180,8 @@ defmodule Fil.Adapter.S3 do
 
   ### `Fil.rm_rf/3`
 
-    * Uses ListObjectsV2, then one DeleteObject per key.
+    * Uses ListObjectsV2 for one key, to find a file named `path`, then ListObjectsV2 under `path/` and one DeleteObject
+      per key, page by page.
 
   ### `Fil.url/3`
 

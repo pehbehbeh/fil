@@ -165,7 +165,8 @@ defmodule Fil.Adapter.AzureBlob do
 
   ### `Fil.rm_rf/3`
 
-    * Uses List Blobs, then one Delete Blob per blob.
+    * Uses List Blobs for one blob, to find a blob named `path`, then List Blobs under `path/` and one Delete Blob per
+      blob, page by page.
 
   ### `Fil.url/3`
 
