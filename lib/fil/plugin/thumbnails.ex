@@ -58,7 +58,9 @@ defmodule Fil.Plugin.Thumbnails do
               default: ~w(.jpg .jpeg .png .webp),
               doc: """
               The extensions of images, lowercase with the dot. A path's extension is compared in lowercase, so
-              `photo.JPG` is an image too.
+              `photo.JPG` is an image too. The content has to be in the format of one of them, which libvips tells from
+              the bytes, not the name: an SVG written as `logo.png` is refused. Formats other than JPEG, PNG, WebP,
+              GIF, TIFF and HEIF (`.heic`, `.avif`) are never accepted.
               """
             ],
             mode: [
@@ -186,7 +188,8 @@ defmodule Fil.Plugin.Thumbnails do
 
     * content libvips can't decode, or encode as a variant, is refused before anything is written, with a
       `Fil.InvalidContentError` whose `:reason` is `{:not_an_image, message}`. The same goes for an image over
-      `:max_pixels`, with `{:too_many_pixels, pixels}`
+      `:max_pixels`, with `{:too_many_pixels, pixels}`, and for content in a format outside `:extensions`, with
+      `{:unsupported_format, format}` (libvips' name of the format, such as `"svg"`)
     * when the image can't be written, no variant is written either
     * when a variant can't be written, the image stays written and the write returns the variant's error, with the
       variant's path. The same goes for a variant that can't be deleted, copied or renamed
@@ -205,6 +208,20 @@ defmodule Fil.Plugin.Thumbnails do
 
   # libvips' largest image dimension, the height of a box that only the width limits.
   @max_coordinate 10_000_000
+
+  # The libvips loader of each extension `:extensions` may list, without its `load_buffer` suffix.
+  @formats %{
+    ".jpg" => "jpeg",
+    ".jpeg" => "jpeg",
+    ".png" => "png",
+    ".webp" => "webp",
+    ".gif" => "gif",
+    ".tif" => "tiff",
+    ".tiff" => "tiff",
+    ".avif" => "heif",
+    ".heic" => "heif",
+    ".heif" => "heif"
+  }
 
   @crop %{center: :VIPS_INTERESTING_CENTRE, attention: :VIPS_INTERESTING_ATTENTION}
 
@@ -502,7 +519,7 @@ defmodule Fil.Plugin.Thumbnails do
   # Makes every variant in memory before anything is written, as `{name, ref, binary}`.
   defp thumbnails(content, %Fil.Ref{} = original, variants, opts) do
     result =
-      with :ok <- check_pixels(content, opts[:max_pixels]) do
+      with :ok <- check_header(content, opts) do
         Enum.reduce_while(variants, {:ok, []}, &resize(&1, &2, content, opts))
       end
 
@@ -519,16 +536,28 @@ defmodule Fil.Plugin.Thumbnails do
     end
   end
 
-  # Only reads the header, so a huge image is refused before it's decoded.
-  defp check_pixels(content, max_pixels) do
-    case Image.new_from_buffer(content) do
-      {:ok, image} ->
-        pixels = Image.width(image) * Image.height(image)
-        if pixels > max_pixels, do: {:error, {:too_many_pixels, pixels}}, else: :ok
+  # Only reads the header, so a huge image is refused before it's decoded. libvips picks the loader from the bytes,
+  # whatever the name says, and some of its loaders (SVG, PDF) aren't safe for untrusted content.
+  defp check_header(content, opts) do
+    with {:ok, image} <- Image.new_from_buffer(content),
+         {:ok, loader} <- Image.header_value(image, "vips-loader") do
+      format = String.replace_suffix(loader, "load_buffer", "")
+      pixels = Image.width(image) * Image.height(image)
 
-      {:error, message} ->
-        not_an_image(message)
+      cond do
+        format not in formats(opts[:extensions]) -> {:error, {:unsupported_format, format}}
+        pixels > opts[:max_pixels] -> {:error, {:too_many_pixels, pixels}}
+        true -> :ok
+      end
+    else
+      {:error, message} -> not_an_image(message)
     end
+  end
+
+  defp formats(extensions) do
+    extensions
+    |> Enum.map(&@formats[&1])
+    |> Enum.reject(&is_nil/1)
   end
 
   # The only libvips code. `thumbnail_buffer` shrinks while it decodes and rotates by the EXIF orientation. The height

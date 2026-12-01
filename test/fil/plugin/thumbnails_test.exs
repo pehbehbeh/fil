@@ -232,6 +232,16 @@ defmodule Fil.Plugin.ThumbnailsTest do
       refute Fil.exists?(disk, "big.png")
     end
 
+    test "refuse a format outside :extensions, whatever the name says" do
+      svg = ~s(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>)
+
+      assert {:error, %Fil.InvalidContentError{reason: {:unsupported_format, "svg"}}} =
+               Fil.write(disk(), "drawing.png", svg)
+
+      disk = disk(extensions: ~w(.png .gif))
+      assert {:ok, _drawing} = Fil.write(disk, "drawing.png", image(10, 10, ".gif"))
+    end
+
     test "write no variants when the image isn't written" do
       disk = disk()
       Fil.write!(disk, "photo.png", image(400, 200))
