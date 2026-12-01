@@ -1147,6 +1147,40 @@ defmodule Fil.PlugTest.OneDisk do
     assert File.ls!(tmp_dir) == []
   end
 
+  describe "Fil.Plugin.URL attached under another name" do
+    test "serves its signed URLs and uploads", %{tmp_dir: tmp_dir} do
+      disk =
+        [adapter: Fil.Adapter.Local, root: tmp_dir]
+        |> Fil.disk()
+        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret")
+
+      assert Fil.Disk.binds_uploads?(disk)
+
+      {:ok, %{url: upload}} = Fil.signed_upload(disk, "a.txt", size: 5)
+
+      put =
+        upload
+        |> PlugHelper.put("hello", [{"content-length", "5"}])
+        |> PlugHelper.call(disk)
+
+      assert put.status == 200
+
+      {:ok, download} = Fil.signed_url(disk, "a.txt")
+      get = PlugHelper.request(:get, download, disk)
+      assert {get.status, get.resp_body} == {200, "hello"}
+    end
+
+    test "verifies with the secret of the first of two", %{local: local} do
+      disk = Fil.attach(local, :second, {URL, :call}, base_url: @base_url, secret: "second-secret")
+      {:ok, _} = Fil.write(disk, "a.txt", "a")
+      {:ok, url} = Fil.signed_url(disk, "a.txt")
+      second = URL.sign(@base_url, "second-secret", "a.txt", [])
+
+      assert PlugHelper.request(:get, url, disk).status == 200
+      assert PlugHelper.request(:get, second, disk).status == 403
+    end
+  end
+
   describe "with Fil.Plugin.Validation" do
     setup %{local: disk} do
       {:ok, validating: Fil.Plugin.Validation.attach(disk, max_size: 1_000, content_types: ["image/png"])}

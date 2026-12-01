@@ -594,14 +594,14 @@ defmodule Fil.Plugin.Thumbnails do
   end
 
   # The options of the plugin on `disk`, validated again, because entries from config weren't.
-  defp opts!(%Fil.Disk{plugins: plugins} = disk) do
-    case List.keyfind(plugins, __MODULE__, 0) do
-      {__MODULE__, _callback, opts} ->
-        vix!()
-        validate!(opts)
-
+  defp opts!(%Fil.Disk{} = disk) do
+    case Fil.Disk.plugin_opts(disk, __MODULE__) do
       nil ->
         raise ArgumentError, "Fil.Plugin.Thumbnails isn't attached to #{inspect(disk)}"
+
+      opts ->
+        vix!()
+        validate!(opts)
     end
   end
 

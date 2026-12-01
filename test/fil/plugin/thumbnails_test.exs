@@ -436,6 +436,15 @@ defmodule Fil.Plugin.ThumbnailsTest do
         Thumbnails.variant(disk(), "../a.jpg", :small)
       end
     end
+
+    test "finds the plugin attached under another name" do
+      disk =
+        [adapter: Memory]
+        |> Fil.disk()
+        |> Fil.attach(:thumbs, {Thumbnails, :call}, variants: [small: [width: 100]])
+
+      assert Thumbnails.variant(disk, "a.jpg", :small).path == "thumbnails/small/a.jpg"
+    end
   end
 
   describe "options" do
