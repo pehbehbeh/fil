@@ -168,6 +168,31 @@ defmodule Fil.PlugTest do
       assert PlugHelper.request(:get, String.replace(plain, "expires=", "expires=1&expires="), disk).status == 403
     end
 
+    test "a download is private to caches, whatever cache-control the application set", %{disk: disk} do
+      {:ok, _} = Fil.write(disk, "a.txt", "0123456789")
+      {:ok, stat} = Fil.stat(disk, "a.txt")
+      {:ok, url} = Fil.signed_url(disk, "a.txt")
+      %URI{path: path, query: query} = URI.parse(url)
+
+      for {method, headers, status} <- [
+            {:get, [], 200},
+            {:head, [], 200},
+            {:get, [{"range", "bytes=2-4"}], 206},
+            {:get, [{"if-none-match", ~s("#{stat.etag}")}], 304}
+          ] do
+        # The `cache-control` is set as a pipeline in front of the plug might.
+        conn =
+          method
+          |> conn(path <> "?" <> query)
+          |> Map.update!(:req_headers, &(headers ++ &1))
+          |> put_resp_header("cache-control", "public, max-age=3600")
+          |> PlugHelper.call(disk)
+
+        assert {conn.status, get_resp_header(conn, "cache-control")} ==
+                 {status, ["max-age=0, private, must-revalidate"]}
+      end
+    end
+
     test "a missing file is a 404", %{disk: disk} do
       {:ok, url} = Fil.signed_url(disk, "nope.txt")
 
@@ -682,6 +707,23 @@ defmodule Fil.PlugTest do
       tampered = PlugHelper.public_request(:get, path <> "?" <> String.replace(query, "attachment", "inline"), disk)
       assert tampered.status == 200
       assert get_resp_header(tampered, "content-disposition") == []
+    end
+
+    test "keeps the cache-control the application set, signed or not", %{disk: disk} do
+      {:ok, _} = Fil.write(disk, "avatars/1.png", "png")
+      {:ok, url} = Fil.signed_url(disk, "avatars/1.png")
+      %URI{path: path, query: query} = URI.parse(url)
+      opts = Fil.Plug.init(at: "/storage", disk: disk, public: true)
+
+      for target <- [path, path <> "?" <> query] do
+        conn =
+          :get
+          |> conn(target)
+          |> put_resp_header("cache-control", "public, max-age=3600")
+          |> Fil.Plug.call(opts)
+
+        assert {conn.status, get_resp_header(conn, "cache-control")} == {200, ["public, max-age=3600"]}
+      end
     end
   end
 
