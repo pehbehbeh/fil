@@ -98,8 +98,8 @@ defmodule Fil.Plugin.URL do
 
   @doc false
   # Builds a signed URL for `path` under `base_url`. The URL path is signed exactly as it's sent, so `Fil.Plug` can
-  # verify `conn.request_path` without knowing where it's mounted or which disk root the URL was built for. The URL
-  # works until `:expires_at`.
+  # verify `conn.request_path` without knowing where it's mounted or which disk root the URL was built for. `Fil` has
+  # computed `:expires_at`, at most 7 days after the signing time.
   @spec sign(String.t(), String.t(), String.t(), keyword()) :: String.t()
   def sign(base_url, secret, path, opts) do
     method = Keyword.get(opts, :method, :get)
@@ -177,7 +177,6 @@ defmodule Fil.Plugin.URL do
 
   def call(op, next, _opts), do: next.(op)
 
-  # `Fil` has computed `:expires_at`, at most 7 days after the signing time.
   defp signed_url(op, base_url, secret) do
     with {:ok, path} <- normalize(op.path), do: {:ok, sign(base_url, secret, path, op.options)}
   end

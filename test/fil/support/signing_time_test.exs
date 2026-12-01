@@ -6,11 +6,9 @@ defmodule Fil.Support.SigningTimeTest do
   @now ~U[2026-10-15 12:34:56Z]
 
   describe "put/2" do
-    test "signs now and expires :expires_in later, 900 seconds by default" do
+    test "signs now and expires :expires_in later" do
       assert SigningTime.put([expires_in: 60, query: []], @now) ==
                [query: [], signed_at: @now, expires_at: ~U[2026-10-15 12:35:56Z]]
-
-      assert SigningTime.put([], @now) == [signed_at: @now, expires_at: ~U[2026-10-15 12:49:56Z]]
     end
 
     test "signs at the start of the window and expires :expires_in after its end" do
@@ -27,7 +25,7 @@ defmodule Fil.Support.SigningTimeTest do
 
     test "drops the sub-second part of now" do
       assert [signed_at: ~U[2026-10-15 12:34:56Z], expires_at: _expires_at] =
-               SigningTime.put([], ~U[2026-10-15 12:34:56.789123Z])
+               SigningTime.put([expires_in: 60], ~U[2026-10-15 12:34:56.789123Z])
     end
 
     test "caps :window and :expires_in at 7 days together" do
@@ -41,7 +39,7 @@ defmodule Fil.Support.SigningTimeTest do
 
     test "refuses a :signed_at in the future or one whose URL has expired" do
       assert_raise ArgumentError, ~r/:signed_at option can't be in the future/, fn ->
-        SigningTime.put([signed_at: ~U[2026-10-15 12:34:57Z]], @now)
+        SigningTime.put([signed_at: ~U[2026-10-15 12:34:57Z], expires_in: 60], @now)
       end
 
       assert_raise ArgumentError, ~r/has already expired/, fn ->
@@ -54,7 +52,7 @@ defmodule Fil.Support.SigningTimeTest do
 
     test "can't take :window and :signed_at together" do
       assert_raise ArgumentError, ~r/:window and :signed_at options can't be combined/, fn ->
-        SigningTime.put([window: 3600, signed_at: @now], @now)
+        SigningTime.put([window: 3600, signed_at: @now, expires_in: 60], @now)
       end
     end
   end

@@ -757,9 +757,9 @@ defmodule Fil.Adapter.AzureBlob do
         |> ObjectStore.put_if_exists(opts)
         |> Map.new()
 
+      signed_at = Keyword.fetch!(opts, :signed_at)
       expires_at = Keyword.fetch!(opts, :expires_at)
       url = Client.sas_url(state, path, %{permissions: permissions, expires: expires_at})
-      signed_at = Keyword.fetch!(opts, :signed_at)
 
       {:ok, %{method: :put, url: url, headers: headers, fields: [], signed_at: signed_at, expires_at: expires_at}}
     end

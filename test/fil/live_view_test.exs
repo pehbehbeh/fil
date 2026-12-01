@@ -580,18 +580,19 @@ defmodule Fil.LiveViewTest.OneDisk do
 
     test "takes only a file written after the upload was signed", %{disk: disk} do
       entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 3, upload_config: :avatar}
-      Fil.write!(disk, "0b2e8b8e.png", "png")
       now = DateTime.utc_now(:second)
-      signed = signing_at(disk, now)
-      signed_later = signing_at(disk, DateTime.add(now, 60))
+      # Further from now than the allowance for clock differences, either way.
+      signed_before = signing_at(disk, DateTime.add(now, -60))
+      signed_after = signing_at(disk, DateTime.add(now, 60))
 
-      assert {:ok, meta, _socket} = Fil.LiveView.external(signed).(entry, LiveViewHelper.socket())
+      assert {:ok, meta, _socket} = Fil.LiveView.external(signed_before).(entry, LiveViewHelper.socket())
+      Fil.write!(disk, "0b2e8b8e.png", "png")
       assert {:ok, %Fil.Ref{}} = Fil.LiveView.store_entry(disk, meta, entry)
 
-      assert {:ok, later_meta, _socket} = Fil.LiveView.external(signed_later).(entry, LiveViewHelper.socket())
+      assert {:ok, after_meta, _socket} = Fil.LiveView.external(signed_after).(entry, LiveViewHelper.socket())
 
       assert {:error, %Fil.AlreadyExistsError{reason: :before_upload}} =
-               Fil.LiveView.store_entry(disk, later_meta, entry)
+               Fil.LiveView.store_entry(disk, after_meta, entry)
     end
 
     test "leaves if-none-match out with if_exists: :overwrite", %{signing: disk} do

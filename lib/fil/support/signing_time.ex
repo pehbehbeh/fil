@@ -1,9 +1,6 @@
 defmodule Fil.Support.SigningTime do
   @moduledoc false
 
-  # Adapters and plugins get `:signed_at` and `:expires_at` instead of `:expires_in`, so none of them reads the clock,
-  # and a window gives the same URL on every call.
-
   @default_expires_in 900
   @max_expires_in 7 * 24 * 60 * 60
 
@@ -13,16 +10,13 @@ defmodule Fil.Support.SigningTime do
   @spec max_expires_in() :: pos_integer()
   def max_expires_in, do: @max_expires_in
 
-  @doc """
-  Replaces `:expires_in`, `:window` and `:signed_at` in `opts` with the `:signed_at` and `:expires_at` of a URL signed
-  at `now`. Raises an `ArgumentError` for combinations that can't be signed.
-  """
+  # Replaces the validated `:expires_in`, `:window` and `:signed_at` with the `:signed_at` and `:expires_at` of a URL
+  # signed at `now`, so no adapter or plugin reads the clock, and a window gives the same URL on every call.
   @spec put(keyword(), DateTime.t()) :: keyword()
   def put(opts, %DateTime{} = now) do
     {timing, rest} = Keyword.split(opts, [:expires_in, :window, :signed_at])
-    expires_in = Keyword.get(timing, :expires_in, @default_expires_in)
     now_unix = DateTime.to_unix(now)
-    {signed_unix, expires_unix} = signing_time(timing[:window], timing[:signed_at], expires_in, now_unix)
+    {signed_unix, expires_unix} = signing_time(timing[:window], timing[:signed_at], timing[:expires_in], now_unix)
     signed_at = DateTime.from_unix!(signed_unix)
     expires_at = DateTime.from_unix!(expires_unix)
 
