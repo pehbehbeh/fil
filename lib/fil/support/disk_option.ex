@@ -5,7 +5,6 @@ defmodule Fil.Support.DiskOption do
   # `Fil.Disk.resolve/1` turns it into a disk. `allow` is a subset of:
   #
   #   * `:disk`: a `%Fil.Disk{}`
-  #   * `:fun`: any 0-arity function
   #   * `:remote_fun`: only a capture of a named 0-arity function with its module (`&MyApp.Storage.uploads/0`), for
   #     options that end up in compiled code, such as plug options: `Macro.escape/1` can escape that capture, but not an
   #     anonymous function or a local capture (`&uploads/0`), which is an anonymous function too
@@ -13,7 +12,7 @@ defmodule Fil.Support.DiskOption do
   #
   # The validator is public, because NimbleOptions calls it through the `{:custom, module, function, args}` type.
 
-  @kinds [:disk, :fun, :remote_fun, :mfa]
+  @kinds [:disk, :remote_fun, :mfa]
 
   @doc """
   Returns the NimbleOptions type for a disk in one of the forms in `allow`.
@@ -73,9 +72,6 @@ defmodule Fil.Support.DiskOption do
 
   def validate(fun, allow) when is_function(fun, 0) do
     cond do
-      :fun in allow ->
-        {:ok, fun}
-
       :remote_fun in allow and Function.info(fun, :type) == {:type, :external} ->
         {:ok, fun}
 
@@ -97,7 +93,7 @@ defmodule Fil.Support.DiskOption do
 
   defp error(allow, value), do: {:error, "expected #{forms(allow)}, got: #{inspect(value)}"}
 
-  # The forms in `allow` as a phrase, such as "a `Fil.Disk`, or a 0-arity function that returns one".
+  # The forms in `allow` as a phrase, such as "a `Fil.Disk`, or `{module, function, args}` that returns one".
   defp forms([:disk]), do: "a `Fil.Disk`"
 
   defp forms(allow) do
@@ -105,8 +101,7 @@ defmodule Fil.Support.DiskOption do
       Enum.flat_map(@kinds, fn kind ->
         cond do
           kind not in allow -> []
-          kind == :fun -> ["a 0-arity function"]
-          kind == :remote_fun and :fun not in allow -> ["a capture of a named 0-arity function"]
+          kind == :remote_fun -> ["a capture of a named 0-arity function"]
           kind == :mfa -> ["`{module, function, args}`"]
           true -> []
         end
