@@ -257,6 +257,24 @@ defmodule Fil.Adapter.S3 do
   and those of AWS's tools do. Other objects, and objects on a server that ignores `partNumber` (RustFS 1.0.0 does),
   are read without a check. Use `:crc32` for large streams if you need the checksum of the file later.
 
+  ### Files a browser runs
+
+  S3 serves a file inline, under the content type it was stored with (`Fil` stores no disposition). An HTML, SVG, XML or
+  JavaScript file opened from `Fil.url/3` or `Fil.signed_url/3` then runs its scripts, without the attachment or the
+  sandbox that `Fil.Plug` gives these types (see [Security](Fil.Plug.html#module-security)). Uploads through `Fil.Plug`
+  and `Fil.signed_upload/3` store the type the client sends, and `Fil.LiveView` the type of the path's extension, which
+  it doesn't check with a wildcard-only `accept:`. So any file a disk takes can be one of them.
+
+  The scripts run on the origin of the bucket, not on your application's, unless `:public_endpoint` (or a custom domain
+  in front of the storage) puts it on your application's domain. On a subdomain of it, they also get the cookies the
+  domain shares. For files you don't trust:
+
+    * sign their URLs with `disposition: :attachment` (`response-content-disposition`), or give every signed URL of
+      the disk that default with `signed_url: [disposition: :attachment]` in `Fil.disk/1`. It covers that one URL,
+      and `Fil.url/3` has no disposition
+    * refuse these types on upload with `:content_types` or `:extensions` of `Fil.Plugin.Validation`
+    * give `:public_endpoint` a domain of its own, not your application's or a subdomain of it
+
   ### Creating the bucket
 
   `create_bucket/2` creates the disk's bucket with CreateBucket, in the disk's `:region`, for a seed or a test setup
