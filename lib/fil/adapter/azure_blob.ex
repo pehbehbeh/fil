@@ -140,7 +140,9 @@ defmodule Fil.Adapter.AzureBlob do
 
     * Uses Get Blob Properties. If there's no blob, it checks for blobs with the path as their prefix (List Blobs with
       `maxresults=2`), so `Fil.dir?/1` works.
-    * `type: :regular` sends only Get Blob Properties, and `type: :directory` (`Fil.dir?/1`) only the prefix check.
+    * `type: :regular` sends only Get Blob Properties, and `type: :directory` (`Fil.dir?/1`) the prefix check first,
+      then Get Blob Properties if the prefix is empty, for an empty directory of a
+      [hierarchical namespace](#module-hierarchical-namespace).
     * `:etag` and `:content_type` are the ones Azure returns. A blob written without `content_type:` has
       `application/octet-stream`.
     * `checksum:` returns the checksum `Fil` stored if the write used the same algorithm, and `nil` otherwise.
@@ -612,12 +614,15 @@ defmodule Fil.Adapter.AzureBlob do
   @impl Fil.Adapter
   def stat(_state, ".", _opts), do: {:ok, %Stat{type: :directory}}
 
-  # `type:` skips the request for the other type: a directory needs no Get Blob Properties, and a missing file no
-  # listing.
+  # `type:` skips the request for the other type: a directory with blobs in it needs no Get Blob Properties, and a
+  # missing file no listing. An empty directory of a hierarchical namespace is only a blob, so it needs both.
   def stat(state, path, opts) do
     case Keyword.get(opts, :type) do
-      :directory -> directory_stat(state, path)
-      type -> blob_stat(state, path, type, Keyword.get(opts, :checksum))
+      :directory ->
+        with {:error, %Fil.NotFoundError{}} <- directory_stat(state, path), do: blob_stat(state, path, :regular, nil)
+
+      type ->
+        blob_stat(state, path, type, Keyword.get(opts, :checksum))
     end
   end
 
