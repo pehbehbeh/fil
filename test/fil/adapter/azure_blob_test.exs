@@ -22,6 +22,7 @@ defmodule Fil.Adapter.AzureBlobTest do
         account_key: @account_key,
         public_endpoint: "http://localhost:10000/acct",
         block_size: 2 * @mib,
+        stream_idle_timeout: 1_000,
         req_options: [receive_timeout: 1_000]
       ]
 
@@ -68,6 +69,14 @@ defmodule Fil.Adapter.AzureBlobTest do
     test "rejects an endpoint that is not a URL" do
       assert_raise ArgumentError, ~r/invalid_option/, fn ->
         Fil.disk(adapter: AzureBlob, account: "acct", container: "c", endpoint: "localhost:10000")
+      end
+    end
+
+    test "rejects a stream_idle_timeout that isn't a positive integer or :infinity" do
+      for timeout <- [-1, 0, 1.5] do
+        assert_raise ArgumentError, ~r/invalid value for :stream_idle_timeout/, fn ->
+          Fil.disk(adapter: AzureBlob, account: "acct", container: "c", stream_idle_timeout: timeout)
+        end
       end
     end
 
@@ -372,6 +381,20 @@ defmodule Fil.Adapter.AzureBlobTest do
 
       assert Enum.to_list(stream) == ["con", "tent"]
       assert [%{method: "GET", assigns: %{label: {AzureBlob, :stream, "a.txt"}}}] = requests()
+    end
+
+    test "a reader idle for longer than :stream_idle_timeout gets Fil.UnavailableError on its next read" do
+      disk = disk(stream_idle_timeout: 50)
+      stub([response(200, "", [{"content-length", "3"}]), response(200, ["a", "b", "c"])])
+
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      error =
+        assert_raise Fil.UnavailableError, fn ->
+          Enum.each(stream, fn "a" -> Process.sleep(200) end)
+        end
+
+      assert {error.op, error.path, error.disk, error.reason} == {:read, "a.txt", disk, :idle_timeout}
     end
 
     test "an empty range downloads nothing" do
