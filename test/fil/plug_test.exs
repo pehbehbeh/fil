@@ -1170,8 +1170,13 @@ defmodule Fil.PlugTest.OneDisk do
       assert {get.status, get.resp_body} == {200, "hello"}
     end
 
-    test "verifies with the secret of the first of two", %{local: local} do
-      disk = Fil.attach(local, :second, {URL, :call}, base_url: @base_url, secret: "second-secret")
+    test "verifies with the secret of the first of two", %{tmp_dir: tmp_dir} do
+      disk =
+        [adapter: Fil.Adapter.Local, root: tmp_dir]
+        |> Fil.disk()
+        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret")
+        |> URL.attach(base_url: @base_url, secret: "second-secret")
+
       {:ok, _} = Fil.write(disk, "a.txt", "a")
       {:ok, url} = Fil.signed_url(disk, "a.txt")
       second = URL.sign(@base_url, "second-secret", "a.txt", [])
