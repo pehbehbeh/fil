@@ -11,6 +11,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 * `c:Fil.Adapter.signed_upload/3` gets `:signed_at` and `:expires_at` (both a `DateTime`) in `opts` instead of `:expires_in`. Adapters that implement it sign with those and return both in the result, which has a new `:signed_at` field (`t:Fil.signed_upload/0`).
 * `Fil.Plugin.URL` raises `NimbleOptions.ValidationError` for a `:secret` shorter than 32 bytes. Use at least 32 random bytes, such as the output of `mix phx.gen.secret`.
+* `c:Fil.Adapter.stream/3` returns `{:ok, stream, %Fil.Stat{}}` instead of `{:ok, stream, size}`. An adapter outside `Fil` that still returns an integer size makes `Fil.stream/3` and copies across disks raise `ArgumentError`. Return a `%Fil.Stat{}` with at least `:size` and `:content_type` (`nil` where unknown).
+* Paths with control characters, such as a tab or a newline, fail with `Fil.InvalidPathError`, and listings leave out stored files with such names. Refs to those files, for example in an Ecto field, stop working.
+* The disk root `"."`, and paths that normalize to it such as `""`, fails with `Fil.InvalidPathError` (`:eisdir`) when it's used as a file: in a read, a write, `Fil.rm/2`, either side of a copy or a move, or a URL.
 
 ### Features
 
@@ -29,7 +32,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 * find shipped plugins by their callback, whatever name they're attached under ([#144](https://github.com/pehbehbeh/fil/issues/144)) ([0396f51](https://github.com/pehbehbeh/fil/commit/0396f51ed0686510bd7e2fcb629ba40495a2561f))
 * keep the content type on a copy across disks ([#153](https://github.com/pehbehbeh/fil/issues/153)) ([5e2d446](https://github.com/pehbehbeh/fil/commit/5e2d4460a8fc02ec2a078dcdf68dbe34968cb2eb))
 * keep the file on a move onto its own path from another disk of the same storage ([#98](https://github.com/pehbehbeh/fil/issues/98)) ([569bf0f](https://github.com/pehbehbeh/fil/commit/569bf0f6ddad196e7bc12f3801e6162e92d3ebc2))
-* keep the file when a copy or a move between disks with overlapping roots names it twice ([#146](https://github.com/pehbehbeh/fil/issues/146)) ([6964cda](https://github.com/pehbehbeh/fil/commit/6964cda796a2e978f9fbb55c2f900bb24d1caf19))
+* keep the file when a copy or a move between disks with overlapping roots names it twice ([#146](https://github.com/pehbehbeh/fil/issues/146)) ([6964cda](https://github.com/pehbehbeh/fil/commit/6964cda796a2e978f9fbb55c2f900bb24d1caf19)). Adapters outside `Fil` implement the new optional `c:Fil.Adapter.location/2` to get this.
 * keep the file when a plugin refuses an empty stream on S3 or Azure Blob ([#102](https://github.com/pehbehbeh/fil/issues/102)) ([b928994](https://github.com/pehbehbeh/fil/commit/b928994a0d9c54e0531987a8d41f4c5fa885a531))
 * list only the directory in rm_rf on S3 and Azure Blob ([#128](https://github.com/pehbehbeh/fil/issues/128)) ([8f64178](https://github.com/pehbehbeh/fil/commit/8f64178011eeb2e2db5e7747e480de70ec9b80f1))
 * **live_view:** show the size and type messages for Fil.Plugin.Validation's errors ([#132](https://github.com/pehbehbeh/fil/issues/132)) ([8b2c3db](https://github.com/pehbehbeh/fil/commit/8b2c3dbd1a8d63032189031abafc8b5d7b77b19e))
