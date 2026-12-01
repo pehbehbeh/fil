@@ -115,6 +115,9 @@ defmodule Fil.Adapter.Local do
   ### `Fil.Disk.same_storage?/2`
 
     * Compares the expanded `:root`, so `"priv/storage"` and its absolute path are the same storage.
+    * A copy or a move between two disks whose roots overlap, also through a symlink, compares the full paths with the
+      symlinks followed, so `/data/avatars/a.png` and `a.png` on a disk at `/data/avatars` are the same file. Hard links
+      and the case of a name on a case-insensitive filesystem aren't followed.
 
   ## Details
 
@@ -166,6 +169,9 @@ defmodule Fil.Adapter.Local do
   # name that fits the filesystem's limit still leaves room, and listings skip it.
   @tmp_prefix ".fil-"
 
+  # How many symlinks `location/2` follows before it gives up, as Linux's `MAXSYMLINKS`.
+  @max_links 40
+
   defstruct [:root]
 
   @type t :: %__MODULE__{root: String.t()}
@@ -181,6 +187,14 @@ defmodule Fil.Adapter.Local do
 
   @impl Fil.Adapter
   def address(state), do: state.root
+
+  @impl Fil.Adapter
+  def location(state, path) do
+    state.root
+    |> Path.join(path)
+    |> Path.split()
+    |> real_path("/", @max_links)
+  end
 
   # Each callback works with the POSIX atoms from `File` and turns an error into a struct at the end (`to_error/1`).
 
@@ -667,6 +681,24 @@ defmodule Fil.Adapter.Local do
       {:ok, full}
     else
       {:error, :ebadpath}
+    end
+  end
+
+  # Follows the symlinks in a path, one segment at a time, the way the kernel does: a `..` in a link's target goes up
+  # from where the link points, not from the link. A missing segment ends the symlinks, and the rest is joined as it is.
+  # After `max_links` links (a loop), the rest is joined as it is too.
+  defp real_path([], resolved, _links), do: resolved
+  defp real_path(["/" | rest], _resolved, links), do: real_path(rest, "/", links)
+  defp real_path(["." | rest], resolved, links), do: real_path(rest, resolved, links)
+  defp real_path([".." | rest], resolved, links), do: real_path(rest, Path.dirname(resolved), links)
+  defp real_path(rest, resolved, 0), do: Path.join([resolved | rest])
+
+  defp real_path([name | rest], resolved, links) do
+    path = Path.join(resolved, name)
+
+    case File.read_link(path) do
+      {:ok, target} -> real_path(Path.split(target) ++ rest, resolved, links - 1)
+      {:error, _reason} -> real_path(rest, path, links)
     end
   end
 

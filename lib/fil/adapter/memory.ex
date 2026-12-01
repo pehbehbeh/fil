@@ -84,6 +84,8 @@ defmodule Fil.Adapter.Memory do
   ### `Fil.Disk.same_storage?/2`
 
     * Compares the normalized `:root`.
+    * A copy or a move between two disks whose roots overlap compares the full keys, so `avatars/a.png` and `a.png` on
+      a disk at `avatars` are the same file.
 
   ## Details
 
@@ -201,6 +203,10 @@ defmodule Fil.Adapter.Memory do
 
   @impl Fil.Adapter
   def address(state), do: state.prefix
+
+  # Without the store: both disks of a copy or a move use the store of the process that runs it.
+  @impl Fil.Adapter
+  def location(state, path), do: key(state, path)
 
   defp parse_root(root) do
     case Fil.Support.Path.normalize(root) do

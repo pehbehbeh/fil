@@ -198,6 +198,8 @@ defmodule Fil.Adapter.AzureBlob do
 
     * Compares the endpoint, `:container` and the prefix from `:root`. Disks that differ only in credentials,
       `:public_endpoint` or `:req_options` are the same storage.
+    * A copy or a move between two disks whose roots overlap compares the full blob names, so `avatars/a.png` and
+      `a.png` on a disk at `avatars` in the same container are the same blob.
 
   ## Details
 
@@ -413,6 +415,9 @@ defmodule Fil.Adapter.AzureBlob do
   # Credentials, `:public_endpoint` and the rest only change how the storage is reached.
   @impl Fil.Adapter
   def address(state), do: {state.endpoint, state.container, state.prefix}
+
+  @impl Fil.Adapter
+  def location(state, path), do: {state.endpoint, state.container, ObjectStore.key(state, path)}
 
   @impl Fil.Adapter
   def read(state, path, opts) do

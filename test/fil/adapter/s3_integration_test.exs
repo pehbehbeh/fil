@@ -30,14 +30,18 @@ defmodule Fil.Adapter.S3IntegrationTest do
     {:ok, bucket: bucket}
   end
 
+  def fil_disk(context), do: disk(context, root(context))
+
+  def fil_nested_disk(context), do: disk(context, root(context) <> "/nested")
+
   # The smallest part size S3 allows, so the conformance suite's large streams (`Fil.AdapterCase.large/0`) are
   # uploaded in parts.
-  def fil_disk(%{bucket: bucket} = context) do
+  defp disk(%{bucket: bucket}, root) do
     Fil.disk(
       [
         adapter: S3,
         bucket: bucket,
-        root: root(context),
+        root: root,
         endpoint: Emulator.url(:s3),
         path_style: true,
         part_size: 5_242_880

@@ -30,14 +30,18 @@ defmodule Fil.Adapter.AzureBlobIntegrationTest do
     {:ok, container: container}
   end
 
+  def fil_disk(context), do: disk(context, root(context))
+
+  def fil_nested_disk(context), do: disk(context, root(context) <> "/nested")
+
   # The smallest block size, so the conformance suite's large streams (`Fil.AdapterCase.large/0`) are uploaded in
   # blocks.
-  def fil_disk(%{container: container} = context) do
+  defp disk(%{container: container}, root) do
     Fil.disk(
       [
         adapter: AzureBlob,
         container: container,
-        root: root(context),
+        root: root,
         endpoint: Emulator.url(:azure_blob),
         block_size: 1_048_576
       ] ++ Emulator.azure_blob_credentials()

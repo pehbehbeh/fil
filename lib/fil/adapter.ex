@@ -45,9 +45,9 @@ defmodule Fil.Adapter do
   an object store, its name is the bucket's or the prefix's own.
 
   `c:cp/4` and `c:rename/4` always get two different paths. `Fil` answers a copy or a move onto its own path with
-  `c:stat/3`, also from another disk of the same storage: the file stays where it is, an exclusive call fails with
-  `Fil.AlreadyExistsError`, and a missing file or a directory fails with `Fil.NotFoundError`. A copy keeps the content
-  type, where the storage keeps one.
+  `c:stat/3`, also from another disk of the same storage or with the same `c:location/2`: the file stays where it is, an
+  exclusive call fails with `Fil.AlreadyExistsError`, and a missing file or a directory fails with `Fil.NotFoundError`.
+  A copy keeps the content type, where the storage keeps one.
 
   The `:etag` that `c:stat/3` returns changes when a write changes the size of the file. A weak etag may miss other
   changes. What an adapter's etag covers is under Operations on the adapter's page.
@@ -280,5 +280,24 @@ defmodule Fil.Adapter do
   """
   @callback address(state()) :: term()
 
-  @optional_callbacks stream: 3, url: 3, signed_url: 3, signed_upload: 3, binds_uploads?: 1, read_only?: 1, address: 1
+  @doc """
+  Returns the location of the file at `path`: a term that's equal for two disks of the adapter exactly when they name
+  the same stored file, such as the full path on the filesystem, or the endpoint, bucket and full key. The file doesn't
+  have to exist.
+
+  Optional, but an adapter whose disks can have overlapping roots implements it. A copy or a move between two disks of
+  the adapter whose locations are equal is one onto its own path (see the [contract](#module-contract)), so the file
+  stays where it is instead of being copied onto itself and then deleted. Without this callback, only the same path on
+  the same storage (`Fil.Disk.same_storage?/2`) counts as the same file.
+  """
+  @callback location(state(), path()) :: term()
+
+  @optional_callbacks stream: 3,
+                      url: 3,
+                      signed_url: 3,
+                      signed_upload: 3,
+                      binds_uploads?: 1,
+                      read_only?: 1,
+                      address: 1,
+                      location: 2
 end

@@ -9,6 +9,8 @@ defmodule Fil.Adapter.LocalTest do
     |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
   end
 
+  def fil_nested_disk(%{tmp_dir: tmp_dir}), do: Fil.disk(adapter: Local, root: Path.join(tmp_dir, "primary/nested"))
+
   describe "stream/2" do
     test "reads the file in chunks of 64 KiB, also a part of it", %{disk: disk} do
       content = :crypto.strong_rand_bytes(200_000)
@@ -30,6 +32,45 @@ defmodule Fil.Adapter.LocalTest do
 
       assert Fil.Disk.same_storage?(relative, Fil.disk(adapter: Local, root: Path.expand("priv/storage")))
       refute Fil.Disk.same_storage?(relative, Fil.disk(adapter: Local, root: "priv/other"))
+    end
+  end
+
+  describe "overlapping roots" do
+    test "a move from the outer disk onto the same file on the inner one keeps it", %{tmp_dir: tmp_dir} do
+      outer = Fil.disk(adapter: Local, root: tmp_dir)
+      inner = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "sub"))
+      Fil.write!(outer, "sub/x.txt", "precious")
+
+      assert {:ok, %Fil.Ref{path: "x.txt"}} = Fil.rename(Fil.ref(outer, "sub/x.txt"), Fil.ref(inner, "x.txt"))
+      assert Fil.read(outer, "sub/x.txt") == {:ok, "precious"}
+    end
+
+    test "follows a symlinked root, also to a file that doesn't exist yet", %{tmp_dir: tmp_dir} do
+      real = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "real"))
+      Fil.write!(real, "sub/x.txt", "precious")
+      File.ln_s!(Path.join(tmp_dir, "real/sub"), Path.join(tmp_dir, "link"))
+      linked = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "link"))
+
+      for copy_or_move <- [&Fil.cp/3, &Fil.rename/3] do
+        assert {:ok, _} = copy_or_move.(Fil.ref(linked, "x.txt"), Fil.ref(real, "sub/x.txt"), [])
+        assert Fil.read(real, "sub/x.txt") == {:ok, "precious"}
+
+        assert {:error, %Fil.NotFoundError{}} =
+                 copy_or_move.(Fil.ref(real, "sub/new/y.txt"), Fil.ref(linked, "new/y.txt"), [])
+
+        refute Fil.exists?(real, "sub/new")
+      end
+    end
+
+    test "follows a relative symlink with `..` from where it points", %{tmp_dir: tmp_dir} do
+      File.mkdir_p!(Path.join(tmp_dir, "a/b"))
+      File.ln_s!("b/..", Path.join(tmp_dir, "a/up"))
+      disk = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "a"))
+      other = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "a/up"))
+      Fil.write!(disk, "x.txt", "precious")
+
+      assert {:ok, _} = Fil.rename(Fil.ref(other, "x.txt"), Fil.ref(disk, "x.txt"))
+      assert Fil.read(disk, "x.txt") == {:ok, "precious"}
     end
   end
 
