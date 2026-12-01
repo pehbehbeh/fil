@@ -429,6 +429,35 @@ defmodule Fil.PluginsTest do
       end
     end
 
+    test "a read plugin that transforms the content drops the content type the adapter found" do
+      Fil.Adapter.Memory.checkout()
+      source = Fil.disk(adapter: Fil.Adapter.Memory, root: "source")
+      copies = Fil.disk(adapter: Fil.Adapter.Memory, root: "copies")
+      assert {:ok, _} = Fil.write(source, "a.txt", "content", content_type: "text/plain")
+
+      upcasing =
+        Fil.attach(source, :upcase, fn op, next, _opts ->
+          op
+          |> next.()
+          |> Op.update_result(stream: &Stream.map(&1, fn chunk -> String.upcase(chunk) end))
+        end)
+
+      assert {:ok, copy} = Fil.cp(upcasing, "a.txt", Fil.ref(copies, "a.txt"))
+      assert Fil.read(copy) == {:ok, "CONTENT"}
+      assert {:ok, %Fil.Stat{content_type: nil}} = Fil.stat(copy)
+
+      # A scan keeps the bytes, so the content type stays.
+      scanning =
+        Fil.attach(source, :scan, fn op, next, _opts ->
+          op
+          |> next.()
+          |> Op.scan_result(nil, fn _chunk, acc -> acc end, fn _acc -> :ok end)
+        end)
+
+      assert {:ok, copy} = Fil.cp(scanning, "a.txt", Fil.ref(copies, "b.txt"))
+      assert {:ok, %Fil.Stat{content_type: "text/plain"}} = Fil.stat(copy)
+    end
+
     test "a Fil error a read transform raises is the read's error", %{disk: disk, tmp_dir: tmp_dir} do
       tampered = fn _content -> raise %Fil.ChecksumMismatchError{reason: :tampered} end
 

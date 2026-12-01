@@ -282,7 +282,8 @@ defmodule Fil.Adapter.Local do
       # Without a range, the stream reads to the end, even of a file that grows meanwhile.
       {start, count} = if range, do: ByteRange.clamp(range, size), else: {0, nil}
 
-      {:ok, Stream.resource(fn -> open_at!(full, start, count) end, &read_chunk/1, &close_read/1), count || size}
+      stream = Stream.resource(fn -> open_at!(full, start, count) end, &read_chunk/1, &close_read/1)
+      {:ok, stream, %Stat{size: count || size}}
     end
   end
 

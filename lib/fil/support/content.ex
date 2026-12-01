@@ -79,7 +79,7 @@ defmodule Fil.Support.Content do
   as they are (see `file_size/1` below). `nil` for any other stream.
   """
   @spec known_size(Enumerable.t()) :: {non_neg_integer(), (String.t() -> Exception.t())} | nil
-  def known_size(%Sized{size: size, context: context}), do: {size, size_changed(context)}
+  def known_size(%Sized{size: size, context: context}) when is_integer(size), do: {size, size_changed(context)}
 
   def known_size(%File.Stream{} = stream) do
     with size when is_integer(size) <- file_size(stream), do: {size, size_changed([])}

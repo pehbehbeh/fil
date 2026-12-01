@@ -89,7 +89,10 @@ defmodule Fil do
     ],
     content_type: [
       type: :string,
-      doc: "Stored as the object's content type where the storage keeps one."
+      doc: """
+      Stored as the object's content type where the storage keeps one. Without it, a stream from `stream/3` is written
+      with the content type its adapter found, so a copy across disks keeps the source's.
+      """
     ],
     checksum: [
       type: {:in, @checksums},
@@ -906,8 +909,9 @@ defmodule Fil do
   Within one disk, `Fil` uses the adapter's native copy. Across disks, it streams the file from the source to the
   destination (see `stream/3`), with the size the source's adapter found, so S3 sends the upload in one request too.
   When a plugin on the source changes the content, or the adapter doesn't know the size, S3 uploads the file in parts.
-  A source that changes size while it's copied fails the copy with a `Fil.ConflictError`. The destination may be a
-  ref, or a bare path on the source's disk.
+  The copy keeps the source's stored content type unless the call gives a `content_type:`, and gets none when a plugin
+  on the source changes the content. A source that changes size while it's copied fails the copy with a
+  `Fil.ConflictError`. The destination may be a ref, or a bare path on the source's disk.
 
   A copy or a move onto its own path leaves the file where it is, also between two disks of the same storage
   (`Fil.Disk.same_storage?/2`), and returns the destination ref. So does one between two disks whose roots overlap, such
@@ -1453,9 +1457,11 @@ defmodule Fil do
   # plugin declared. Returns the content, the options and the size, if it's known. `size: :unknown` only turns off
   # finding the size, so it's dropped here, and plugins and adapters never see it.
   defp check_content!(content, opts) do
-    case Keyword.pop(opts, :size) do
+    with_type = put_found_content_type(opts, content)
+
+    case Keyword.pop(with_type, :size) do
       {:unknown, without_size} -> check_content!(content, without_size, :unknown)
-      {size, _opts} -> check_content!(content, opts, size)
+      {size, _opts} -> check_content!(content, with_type, size)
     end
   end
 
@@ -1467,6 +1473,13 @@ defmodule Fil do
       true -> check_known_size(content, opts)
     end
   end
+
+  # The content type the adapter of `stream/3` found counts as given to the call, so `Fil.Plugin.ContentType` on the
+  # destination doesn't replace it. A plugin that transformed the read built a new stream, which has none.
+  defp put_found_content_type(opts, %Sized{content_type: content_type}) when is_binary(content_type),
+    do: Keyword.put_new(opts, :content_type, content_type)
+
+  defp put_found_content_type(opts, _content), do: opts
 
   defp check_iodata_size!(content, size) do
     case iodata_length!(content) do

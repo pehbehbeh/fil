@@ -121,6 +121,8 @@ defmodule Fil.Adapter.AzureBlob do
     * The download runs in a process of its own and goes only as fast as the stream is read.
     * `offset:` and `length:` are clamped to the size from Get Blob Properties. An empty range downloads nothing.
     * `verify_checksum: true` computes the checksum while streaming.
+    * The content type a copy across disks keeps is the one from Get Blob Properties, so a blob written without
+      `content_type:` is copied as `application/octet-stream`.
 
   ### `Fil.write/4`
 
@@ -554,17 +556,17 @@ defmodule Fil.Adapter.AzureBlob do
 
   defp download(state, key, response, opts) do
     check = if Keyword.get(opts, :verify_checksum, false), do: download_check(response.headers)
-    size = ObjectStore.content_length(response)
+    stat = ObjectStore.file_stat(response.headers, nil)
     range = ByteRange.from_options(opts)
 
-    case Download.range(size, range) do
+    case Download.range(stat.size, range) do
       :empty ->
-        {:ok, [], 0}
+        {:ok, [], %{stat | size: 0}}
 
       {range, size} ->
         get = &get_into(state, key, range, &1)
         # The label shows in `:observer` and crash reports. The key names the file, and nothing else goes in.
-        {:ok, Download.stream({__MODULE__, :stream, key}, get, check, &verify_download!/2), size}
+        {:ok, Download.stream({__MODULE__, :stream, key}, get, check, &verify_download!/2), %{stat | size: size}}
     end
   end
 

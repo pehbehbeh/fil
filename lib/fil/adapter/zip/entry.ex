@@ -106,7 +106,7 @@ defmodule Fil.Adapter.Zip.Entry do
   is checked against its CRC-32 after the last chunk.
   """
   @spec stream(Fil.Ref.t(), t(), ByteRange.t() | nil) ::
-          {:ok, Enumerable.t(), non_neg_integer()} | {:error, Fil.error()}
+          {:ok, Enumerable.t(), Fil.Stat.t()} | {:error, Fil.error()}
   def stream(archive, entry, range) do
     range = part(range, entry)
     {_start, count} = ByteRange.clamp(range || {0, nil}, entry.size)
@@ -114,7 +114,7 @@ defmodule Fil.Adapter.Zip.Entry do
     with :ok <- check_readable(entry),
          {:ok, content_start, _none} <- locate(archive, entry, 0, 0) do
       content = if count > 0, do: content_stream(archive, entry, content_start, range), else: []
-      {:ok, content, count}
+      {:ok, content, %Fil.Stat{size: count}}
     end
   end
 

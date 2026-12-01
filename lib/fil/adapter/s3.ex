@@ -596,7 +596,7 @@ defmodule Fil.Adapter.S3 do
 
     case Client.request(state, :head, ObjectStore.key(state, path), headers: headers) do
       {:ok, %{status: 200} = response} -> download(state, ObjectStore.key(state, path), response, verify?, opts)
-      {:ok, %{status: 404}} -> with {:ok, content} <- read(state, path, opts), do: {:ok, [content], byte_size(content)}
+      {:ok, %{status: 404}} -> with {:ok, content} <- read(state, path, opts), do: {:ok, [content], found(content)}
       {:ok, response} -> {:error, Client.error(response)}
       {:error, reason} -> {:error, reason}
     end
@@ -604,19 +604,23 @@ defmodule Fil.Adapter.S3 do
 
   defp download(state, key, response, verify?, opts) do
     check = if verify?, do: Checksums.download_check(state, key, response), else: {:ok, nil}
-    size = ObjectStore.content_length(response)
+    stat = ObjectStore.file_stat(response.headers, nil)
     range = ByteRange.from_options(opts)
 
     with {:ok, check} <- check,
-         {range, size} <- Download.range(size, range) do
+         {range, size} <- Download.range(stat.size, range) do
       get = &get_into(state, key, check, range, &1)
       # The label shows in `:observer` and crash reports. The key names the file, and nothing else goes in.
-      {:ok, Download.stream({__MODULE__, :stream, key}, get, check, &Checksums.verify_download!/2), size}
+      {:ok, Download.stream({__MODULE__, :stream, key}, get, check, &Checksums.verify_download!/2),
+       %{stat | size: size}}
     else
-      :empty -> {:ok, [], 0}
+      :empty -> {:ok, [], %{stat | size: 0}}
       {:error, error} -> {:error, error}
     end
   end
+
+  # Neither the HeadObject nor the GetObject after it said anything about the content type.
+  defp found(content), do: %Stat{size: byte_size(content)}
 
   defp get_into(state, key, check, range, relay) do
     range_headers = if range, do: [ObjectStore.range_header("range", range)], else: []

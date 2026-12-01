@@ -17,9 +17,10 @@ defmodule Fil.Plugin.ContentType do
       Fil.write(disk, "reports/q3.pdf", pdf)
       # stored as application/pdf
 
-  A `content_type:` given to the call wins. Only writes are changed, including the write half of a copy across disks. A
-  copy within one disk keeps the source's content type. The local filesystem stores no content type, so this plugin is
-  only useful on object stores.
+  A `content_type:` given to the call wins. Only writes are changed, including the write half of a copy across disks.
+  A copy keeps the source's content type, also across disks, so the plugin only sets one when the source has none, as
+  on a copy off the local filesystem. The local filesystem stores no content type, so this plugin is only useful on
+  object stores.
 
   The extension is looked up with [MIME](https://hex.pm/packages/mime), which you can extend with your own types in your
   config (see its docs).
