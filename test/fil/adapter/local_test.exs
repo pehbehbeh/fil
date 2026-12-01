@@ -418,12 +418,28 @@ defmodule Fil.Adapter.LocalTest do
     end
 
     test "are removed by rm_rf, not what they point to", %{disk: disk, outside: outside} do
-      assert Fil.rm_rf(disk, "dir") == {:ok, 2}
+      assert Fil.rm_rf(disk, "dir/link.txt") == {:ok, 1}
+      assert Fil.read(disk, "dir/a.txt") == {:ok, "a"}
+      assert Fil.rm_rf(disk, "dir") == {:ok, 1}
       assert Fil.rm_rf(disk, "loop") == {:ok, 0}
 
       assert outside
              |> File.ls!()
              |> Enum.sort() == ["other.txt", "secret.txt"]
+    end
+
+    test "rm_rf of the root removes what it holds and keeps a symlinked root", %{tmp_dir: tmp_dir} do
+      target = Path.join(tmp_dir, "release")
+      File.mkdir_p!(target)
+      File.ln_s!(target, Path.join(tmp_dir, "current"))
+      disk = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "current"))
+      assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+      assert {:ok, _} = Fil.write(disk, "dir/b.txt", "b")
+
+      assert Fil.rm_rf(disk, ".") == {:ok, 2}
+
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(Path.join(tmp_dir, "current"))
+      assert File.ls!(target) == []
     end
   end
 end

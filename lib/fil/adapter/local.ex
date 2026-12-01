@@ -103,6 +103,7 @@ defmodule Fil.Adapter.Local do
 
     * Uses `File.rm_rf/1` and counts the files it removed.
     * Removes a symlink, not what it points to. The link counts as a file when it points to one.
+    * `Fil.rm_rf(disk, ".")` removes what the root holds and keeps the root, also when the root is a symlink.
     * Removes files whose name starts with `.fil-` too, but doesn't count them.
 
   ### `Fil.url/3` and `Fil.signed_url/3`
@@ -558,14 +559,35 @@ defmodule Fil.Adapter.Local do
     error
   end
 
-  defp rm_tree(state, prefix) do
-    with {:ok, full} <- full_path(state, prefix) do
-      count = count_files(full)
+  # The root itself stays: one that's a symlink would be removed as a link, and the next write would make an empty
+  # directory in its place, apart from the files.
+  defp rm_tree(%__MODULE__{root: root}, ".") do
+    case File.ls(root) do
+      {:ok, names} -> Enum.reduce_while(names, {:ok, 0}, &rm_child(root, &1, &2))
+      {:error, :enoent} -> {:ok, 0}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
-      case File.rm_rf(full) do
-        {:ok, _removed} -> {:ok, count}
-        {:error, reason, _path} -> {:error, reason}
-      end
+  defp rm_tree(state, prefix) do
+    with {:ok, full} <- full_path(state, prefix), do: rm_full(full)
+  end
+
+  defp rm_child(root, name, {:ok, count}) do
+    full = Path.join(root, name)
+
+    case rm_full(full) do
+      {:ok, removed} -> {:cont, {:ok, count + removed}}
+      error -> {:halt, error}
+    end
+  end
+
+  defp rm_full(full) do
+    count = count_files(full)
+
+    case File.rm_rf(full) do
+      {:ok, _removed} -> {:ok, count}
+      {:error, reason, _path} -> {:error, reason}
     end
   end
 
