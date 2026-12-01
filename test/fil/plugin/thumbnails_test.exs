@@ -238,6 +238,10 @@ defmodule Fil.Plugin.ThumbnailsTest do
       assert {:error, %Fil.InvalidContentError{reason: {:unsupported_format, "svg"}}} =
                Fil.write(disk(), "drawing.png", svg)
 
+      # Only the start of an SVG, which the SVG loader would refuse as {:not_an_image, _} if it parsed it.
+      assert {:error, %Fil.InvalidContentError{reason: {:unsupported_format, "svg"}}} =
+               Fil.write(disk(), "drawing.png", ~s(<svg xmlns="http://www.w3.org/2000/svg"><rect))
+
       disk = disk(extensions: ~w(.png .gif))
       assert {:ok, _drawing} = Fil.write(disk, "drawing.png", image(10, 10, ".gif"))
     end
@@ -443,6 +447,7 @@ defmodule Fil.Plugin.ThumbnailsTest do
       assert_raise ArgumentError, ~r/invalid variant name :Small/, fn -> disk(variants: [Small: [width: 100]]) end
       assert_raise ArgumentError, ~r/invalid variant name :"a\/b"/, fn -> disk(variants: ["a/b": [width: 100]]) end
       assert_raise NimbleOptions.ValidationError, ~r/:variant_path/, fn -> disk(variant_path: "thumbnails") end
+      assert_raise NimbleOptions.ValidationError, ~r/:extensions/, fn -> disk(extensions: ~w(.jpg .svg)) end
     end
 
     test "are validated on the first write of a disk from config" do
