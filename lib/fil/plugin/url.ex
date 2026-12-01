@@ -77,7 +77,7 @@ defmodule Fil.Plugin.URL do
   @spec base_url(Fil.Disk.t()) :: String.t() | nil
   def base_url(%Fil.Disk{} = disk), do: option(disk, :base_url)
 
-  # Validated on every lookup, because entries from config weren't, and `Fil.Plug` must not verify with a short secret.
+  # Validated on every lookup: entries from config are only validated in `call/3`, which `Fil.Plug` never runs.
   defp option(%Fil.Disk{} = disk, name) do
     case Fil.Disk.plugin_opts(disk, __MODULE__) do
       nil ->
@@ -91,6 +91,7 @@ defmodule Fil.Plugin.URL do
   end
 
   @doc false
+  @spec validate_secret(term()) :: {:ok, String.t()} | {:error, String.t()}
   def validate_secret(secret) when is_binary(secret) and byte_size(secret) >= 32, do: {:ok, secret}
   def validate_secret(secret) when is_binary(secret), do: {:error, "expected :secret to have at least 32 bytes"}
   def validate_secret(other), do: {:error, "expected :secret to be a string, got: #{inspect(other)}"}

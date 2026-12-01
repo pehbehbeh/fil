@@ -186,15 +186,15 @@ defmodule Fil.Plugin.URLTest do
         URL.attach(disk, base_url: "http://localhost", secret: secret)
       end
 
-      configured =
+      from_config =
         Fil.disk(
           adapter: Fil.Adapter.Local,
           root: tmp_dir,
           plugins: [{URL, :call, base_url: "http://localhost", secret: secret}]
         )
 
-      assert_raise NimbleOptions.ValidationError, ~r/at least 32 bytes/, fn -> Fil.signed_url(configured, "a.txt") end
-      assert_raise NimbleOptions.ValidationError, ~r/at least 32 bytes/, fn -> URL.secret(configured) end
+      assert_raise NimbleOptions.ValidationError, ~r/at least 32 bytes/, fn -> Fil.signed_url(from_config, "a.txt") end
+      assert_raise NimbleOptions.ValidationError, ~r/at least 32 bytes/, fn -> URL.secret(from_config) end
     end
   end
 
@@ -210,8 +210,8 @@ defmodule Fil.Plugin.URLTest do
   end
 
   test "doesn't show the secret", %{disk: disk} do
-    refute inspect(disk) =~ @secret
-    refute inspect(Fil.ref(disk, "a.txt")) =~ @secret
+    refute inspect(disk) =~ "secret"
+    refute inspect(Fil.ref(disk, "a.txt")) =~ "secret"
   end
 
   test "Local and Memory build no URLs without it", %{tmp_dir: tmp_dir} do
