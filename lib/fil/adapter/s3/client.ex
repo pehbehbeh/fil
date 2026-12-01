@@ -114,15 +114,6 @@ defmodule Fil.Adapter.S3.Client do
   @spec public_object_url(S3.t(), String.t()) :: String.t()
   def public_object_url(state, key), do: object_url(state, key, [], public_base_url(state))
 
-  @doc "The `content-type` header for `content_type:`."
-  @spec content_type_header(keyword()) :: [{String.t(), String.t()}]
-  def content_type_header(opts) do
-    case Keyword.get(opts, :content_type) do
-      nil -> []
-      content_type -> [{"content-type", content_type}]
-    end
-  end
-
   @doc "The URL of `key`, at `base_url` or the endpoint the disk sends its own requests to."
   @spec object_url(S3.t(), String.t(), [{term(), term()}], String.t() | nil) :: String.t()
   def object_url(state, key, params, base_url \\ nil) do

@@ -281,7 +281,6 @@ defmodule Fil.Adapter.AzureBlob do
   alias Fil.Stat
   alias Fil.Support.ByteRange
   alias Fil.Support.Checksum
-  alias Fil.Support.Content
   alias Fil.Support.Download
   alias Fil.Support.ObjectStore
   alias Fil.Support.Timestamps
@@ -446,7 +445,9 @@ defmodule Fil.Adapter.AzureBlob do
   # Azure answers a range that starts at or after the end, and any range of an empty blob, with `416 InvalidRange`: the
   # range is empty then.
   defp read_range(state, path, range) do
-    with {:ok, response} <- Client.request(state, :get, ObjectStore.key(state, path), headers: [range_header(range)]),
+    headers = [ObjectStore.range_header("x-ms-range", range)]
+
+    with {:ok, response} <- Client.request(state, :get, ObjectStore.key(state, path), headers: headers),
          :ok <- check_file(response) do
       case response.status do
         206 -> {:ok, response.body}
@@ -468,21 +469,18 @@ defmodule Fil.Adapter.AzureBlob do
 
   defp mismatch, do: {:error, %Fil.ChecksumMismatchError{reason: :checksum_mismatch}}
 
-  defp range_header({offset, nil}), do: {"x-ms-range", "bytes=#{offset}-"}
-  defp range_header({offset, length}), do: {"x-ms-range", "bytes=#{offset}-#{offset + length - 1}"}
-
   @impl Fil.Adapter
   def write(state, path, content, opts) do
     key = ObjectStore.key(state, path)
 
-    case route(content, opts) do
+    case ObjectStore.route(content, opts, @max_put, nil) do
       :put ->
         put_blob(state, key, content, opts)
 
       :put_stream ->
         put_stream(state, key, content, opts)
 
-      {:blocks, content, size} ->
+      {:parts, content, size} ->
         state
         |> BlockUpload.upload(key, content, size, opts)
         |> single(state, key, opts)
@@ -493,24 +491,10 @@ defmodule Fil.Adapter.AzureBlob do
   defp single({:single, content}, state, key, opts), do: put_blob(state, key, content, opts)
   defp single(result, _state, _key, _opts), do: result
 
-  # Content in memory is one Put Blob, up to Azure's limit of 5000 MiB for one. So is a stream of known size without a
-  # checksum, sent as it's read. Anything else is uploaded in blocks (see `Fil.Adapter.AzureBlob.BlockUpload`).
-  defp route(content, opts) do
-    if Content.iodata?(content) do
-      size = IO.iodata_length(content)
-      if size > @max_put, do: {:blocks, [IO.iodata_to_binary(content)], size}, else: :put
-    else
-      route_stream(content, opts[:size], opts[:checksum])
-    end
-  end
-
-  defp route_stream(_stream, size, nil) when is_integer(size) and size <= @max_put, do: :put_stream
-  defp route_stream(stream, size, _checksum), do: {:blocks, stream, size}
-
   defp put_blob(state, key, content, opts) do
     headers =
       [{"x-ms-blob-type", "BlockBlob"}, Client.length_header(content)]
-      |> Kernel.++(Client.content_type_header("content-type", opts))
+      |> Kernel.++(ObjectStore.content_type_header("content-type", opts))
       |> Kernel.++(metadata_headers(opts[:checksum], content))
       |> ObjectStore.put_if_exists(opts)
 
@@ -520,7 +504,7 @@ defmodule Fil.Adapter.AzureBlob do
   defp put_stream(state, key, content, opts) do
     headers =
       [{"x-ms-blob-type", "BlockBlob"}, {"content-length", Integer.to_string(opts[:size])}]
-      |> Kernel.++(Client.content_type_header("content-type", opts))
+      |> Kernel.++(ObjectStore.content_type_header("content-type", opts))
       |> ObjectStore.put_if_exists(opts)
 
     Client.put(state, key, headers, content)
@@ -566,7 +550,7 @@ defmodule Fil.Adapter.AzureBlob do
   end
 
   defp get_into(state, key, range, relay) do
-    headers = if range, do: [range_header(range)], else: []
+    headers = if range, do: [ObjectStore.range_header("x-ms-range", range)], else: []
 
     case Client.request(state, :get, key, headers: headers, into: Download.into(relay, range)) do
       {:ok, %{status: 206, headers: _headers}} when range == nil ->
@@ -647,23 +631,7 @@ defmodule Fil.Adapter.AzureBlob do
     if folder?(ObjectStore.header(headers, "x-ms-meta-hdi_isfolder")) do
       %Stat{type: :directory}
     else
-      %Stat{
-        size:
-          headers
-          |> ObjectStore.header("content-length")
-          |> ObjectStore.integer(),
-        type: :regular,
-        mtime:
-          headers
-          |> ObjectStore.header("last-modified")
-          |> Timestamps.parse_http_date(),
-        etag:
-          headers
-          |> ObjectStore.header("etag")
-          |> ObjectStore.unquote_etag(),
-        content_type: ObjectStore.header(headers, "content-type"),
-        checksum: algorithm && Client.stored_checksum(headers, algorithm)
-      }
+      ObjectStore.file_stat(headers, algorithm && Client.stored_checksum(headers, algorithm))
     end
   end
 
@@ -761,7 +729,7 @@ defmodule Fil.Adapter.AzureBlob do
 
       headers =
         [{"x-ms-blob-type", "BlockBlob"}]
-        |> Kernel.++(Client.content_type_header("content-type", opts))
+        |> Kernel.++(ObjectStore.content_type_header("content-type", opts))
         |> ObjectStore.put_if_exists(opts)
         |> Map.new()
 

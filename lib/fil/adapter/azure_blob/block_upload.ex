@@ -89,7 +89,7 @@ defmodule Fil.Adapter.AzureBlob.BlockUpload do
 
     headers =
       [Client.length_header(body)]
-      |> Kernel.++(Client.content_type_header("x-ms-blob-content-type", opts))
+      |> Kernel.++(ObjectStore.content_type_header("x-ms-blob-content-type", opts))
       |> Kernel.++(checksum_metadata(opts[:checksum], upload.checksum))
       |> ObjectStore.put_if_exists(opts)
 
