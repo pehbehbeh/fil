@@ -114,15 +114,18 @@ defmodule Fil.DiskTest do
       local = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
 
       assert local
-             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
              |> Fil.Disk.upload_binding() == :fil_plug
 
       assert local
-             |> Fil.attach(:signer, {Fil.Plugin.URL, :call}, base_url: "http://localhost/storage", secret: "secret")
+             |> Fil.attach(:signer, {Fil.Plugin.URL, :call},
+               base_url: "http://localhost/storage",
+               secret: "test-secret-of-at-least-32-bytes"
+             )
              |> Fil.Disk.upload_binding() == :fil_plug
 
       assert s3_disk()
-             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
              |> Fil.Disk.upload_binding() == :fil_plug
     end
 

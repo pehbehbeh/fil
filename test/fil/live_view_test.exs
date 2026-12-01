@@ -689,7 +689,7 @@ defmodule Fil.LiveViewTest.OneDisk do
 
       assert {:error, %Fil.InvalidContentError{reason: :size}} = Fil.LiveView.store_entry(disk, meta, entry)
 
-      signing = URL.attach(disk, base_url: @base_url, secret: "secret")
+      signing = URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
 
       assert {:ok, %Fil.Ref{}} = Fil.LiveView.store_entry(signing, meta, entry)
     end
