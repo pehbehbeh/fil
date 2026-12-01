@@ -86,11 +86,17 @@ defmodule Fil.Adapter.Local do
       The copy gets the source's permissions.
     * A copy that fails removes the directories it created, like a write.
     * Copying a directory to another path returns a `Fil.InvalidPathError`.
+    * Between two Local disks whose roots overlap, also through a symlink, two paths name the same file when their full
+      paths are equal with the symlinks in their parents followed. A hard link, or a name that differs only in case on
+      a case-insensitive filesystem, still names another file.
 
   ### `Fil.rename/4`
 
     * Uses `File.rename/2`, which moves directories too, but not onto their own path (see `Fil.cp/2`).
     * A move that fails removes the directories it created, like a write.
+    * Between two Local disks whose roots overlap, two paths name the same file as for `Fil.cp/4`. A move onto a hard
+      link of the source, or onto its name in another case on a case-insensitive filesystem, copies the file and then
+      deletes it.
     * With `if_exists: :error`, hard-links the file to the destination, then removes the source. Where the link fails
       with `:eperm` or `:enotsup` (a filesystem without hard links, or on Linux a file of another user with
       `fs.protected_hardlinks` on), it creates the destination with `O_EXCL` first and then moves the file there, like a
@@ -166,6 +172,9 @@ defmodule Fil.Adapter.Local do
   # name that fits the filesystem's limit still leaves room, and listings skip it.
   @tmp_prefix ".fil-"
 
+  # How many symlinks `location/2` follows before it gives up, as Linux's `MAXSYMLINKS`.
+  @max_links 40
+
   defstruct [:root]
 
   @type t :: %__MODULE__{root: String.t()}
@@ -181,6 +190,21 @@ defmodule Fil.Adapter.Local do
 
   @impl Fil.Adapter
   def address(state), do: state.root
+
+  # The name itself isn't followed: a symlink is a file of its own, which a move replaces or removes.
+  @impl Fil.Adapter
+  def location(state, path) do
+    full =
+      state.root
+      |> Path.join(path)
+      |> Path.expand()
+
+    full
+    |> Path.dirname()
+    |> Path.split()
+    |> real_path("/", @max_links)
+    |> Path.join(Path.basename(full))
+  end
 
   # Each callback works with the POSIX atoms from `File` and turns an error into a struct at the end (`to_error/1`).
 
@@ -667,6 +691,24 @@ defmodule Fil.Adapter.Local do
       {:ok, full}
     else
       {:error, :ebadpath}
+    end
+  end
+
+  # Follows the symlinks in a path, one segment at a time, the way the kernel does: a `..` in a link's target goes up
+  # from where the link points, not from the link. A missing segment ends the symlinks, and the rest is joined as it is.
+  # After `max_links` links (a loop), the rest is joined as it is too.
+  defp real_path([], resolved, _links), do: resolved
+  defp real_path(["/" | rest], _resolved, links), do: real_path(rest, "/", links)
+  defp real_path(["." | rest], resolved, links), do: real_path(rest, resolved, links)
+  defp real_path([".." | rest], resolved, links), do: real_path(rest, Path.dirname(resolved), links)
+  defp real_path(rest, resolved, 0), do: Path.join([resolved | rest])
+
+  defp real_path([name | rest], resolved, links) do
+    path = Path.join(resolved, name)
+
+    case File.read_link(path) do
+      {:ok, target} -> real_path(Path.split(target) ++ rest, resolved, links - 1)
+      {:error, _reason} -> real_path(rest, path, links)
     end
   end
 

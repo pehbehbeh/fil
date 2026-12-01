@@ -9,6 +9,8 @@ defmodule Fil.Adapter.LocalTest do
     |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
   end
 
+  def fil_nested_disk(%{tmp_dir: tmp_dir}), do: Fil.disk(adapter: Local, root: Path.join(tmp_dir, "primary/nested"))
+
   describe "stream/2" do
     test "reads the file in chunks of 64 KiB, also a part of it", %{disk: disk} do
       content = :crypto.strong_rand_bytes(200_000)
@@ -30,6 +32,68 @@ defmodule Fil.Adapter.LocalTest do
 
       assert Fil.Disk.same_storage?(relative, Fil.disk(adapter: Local, root: Path.expand("priv/storage")))
       refute Fil.Disk.same_storage?(relative, Fil.disk(adapter: Local, root: "priv/other"))
+    end
+  end
+
+  describe "overlapping roots" do
+    test "follows a symlinked root, also to a file that doesn't exist yet", %{tmp_dir: tmp_dir} do
+      real_root = Path.join(tmp_dir, "real")
+      link_root = Path.join(tmp_dir, "link")
+      real = Fil.disk(adapter: Local, root: real_root)
+      precious = Fil.write!(real, "sub/x.txt", "precious")
+
+      real_root
+      |> Path.join("sub")
+      |> File.ln_s!(link_root)
+
+      linked = Fil.disk(adapter: Local, root: link_root)
+      missing = Fil.ref(real, "sub/new/y.txt")
+
+      for copy_or_move <- [&Fil.cp/3, &Fil.rename/3] do
+        linked_precious = Fil.ref(linked, "x.txt")
+        assert {:ok, _} = copy_or_move.(linked_precious, precious, [])
+        assert Fil.read(precious) == {:ok, "precious"}
+
+        linked_missing = Fil.ref(linked, "new/y.txt")
+        assert {:error, %Fil.NotFoundError{}} = copy_or_move.(missing, linked_missing, [])
+        refute Fil.exists?(real, "sub/new")
+      end
+    end
+
+    test "a move of a symlink onto its target on another disk replaces the target with the link", %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "a")
+      disk = Fil.disk(adapter: Local, root: root)
+      other = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "b"))
+      target = Fil.write!(other, "target.txt", "target")
+      File.mkdir_p!(root)
+
+      tmp_dir
+      |> Path.join("b/target.txt")
+      |> File.ln_s!(Path.join(root, "link.txt"))
+
+      link = Fil.ref(disk, "link.txt")
+
+      assert Fil.rename(link, target) == {:ok, target}
+      refute Fil.exists?(link)
+      assert Fil.read(target) == {:ok, "target"}
+    end
+
+    test "follows a relative symlink with `..` from where it points", %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "a")
+      up = Path.join(root, "up")
+
+      root
+      |> Path.join("b")
+      |> File.mkdir_p!()
+
+      File.ln_s!("b/..", up)
+      disk = Fil.disk(adapter: Local, root: root)
+      other = Fil.disk(adapter: Local, root: up)
+      precious = Fil.write!(disk, "x.txt", "precious")
+      through_link = Fil.ref(other, "x.txt")
+
+      assert {:ok, _} = Fil.rename(through_link, precious)
+      assert Fil.read(precious) == {:ok, "precious"}
     end
   end
 

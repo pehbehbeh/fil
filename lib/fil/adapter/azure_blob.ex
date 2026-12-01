@@ -415,6 +415,9 @@ defmodule Fil.Adapter.AzureBlob do
   def address(state), do: {state.endpoint, state.container, state.prefix}
 
   @impl Fil.Adapter
+  def location(state, path), do: {state.endpoint, state.container, ObjectStore.key(state, path)}
+
+  @impl Fil.Adapter
   def read(state, path, opts) do
     case ByteRange.from_options(opts) do
       nil -> read_blob(state, path, opts)

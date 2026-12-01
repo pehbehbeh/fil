@@ -13,6 +13,8 @@ defmodule Fil.Adapter.MemoryTest do
     |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
   end
 
+  def fil_nested_disk(_context), do: Fil.disk(adapter: Memory, root: "primary/nested")
+
   describe "stream/2" do
     test "cuts the stored content into chunks of 64 KiB", %{disk: disk} do
       assert {:ok, _} = Fil.write(disk, "big.bin", :binary.copy("a", 70_000))

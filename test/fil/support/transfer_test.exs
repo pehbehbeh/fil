@@ -20,6 +20,15 @@ defmodule Fil.Support.TransferTest do
     end
   end
 
+  test "the same file on a disk rooted inside the other stays where it is", %{disk: disk} do
+    nested = Fil.disk(adapter: Fil.Adapter.Memory, root: "sub")
+
+    for name <- [:cp, :rename] do
+      assert Transfer.plan(name, Fil.ref(disk, "sub/a.txt"), Fil.ref(nested, "a.txt")) == :own_path
+      assert Transfer.plan(name, Fil.ref(nested, "a.txt"), Fil.ref(disk, "sub/a.txt")) == :own_path
+    end
+  end
+
   test "another path or another storage streams the file, and a move deletes the source",
        %{disk: disk, attached: attached} do
     other = Fil.disk(adapter: Fil.Adapter.Memory, root: "other")

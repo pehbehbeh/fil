@@ -11,8 +11,8 @@ defmodule Fil.Support.Transfer do
   How a copy or a move runs:
 
     * `:native`: the adapter's own copy or move, on one disk
-    * `:own_path`: a copy or move onto its own path from another disk of the same storage, which leaves the file where
-      it is (`Fil.Op` checks that it's there)
+    * `:own_path`: a copy or move onto its own path from another disk of the same storage, or onto the same
+      `c:Fil.Adapter.location/2`, which leaves the file where it is (`Fil.Op` checks that it's there)
     * `:stream`: a read from the source and a write to the destination
     * `:stream_and_rm`: the same, then a delete of the source
     * `{:error, exception}`: refused before anything is copied
@@ -41,13 +41,28 @@ defmodule Fil.Support.Transfer do
 
   def plan(name, src, dest) do
     cond do
-      src.path == dest.path and Disk.same_storage?(src.disk, dest.disk) -> :own_path
+      same_file?(src, dest) -> :own_path
       name == :cp -> :stream
       # The delete of a read-only source would fail after the copy and leave the copy behind.
       Disk.read_only?(src.disk) -> {:error, %Fil.AccessDeniedError{path: src.path, disk: src.disk, reason: :read_only}}
       true -> :stream_and_rm
     end
   end
+
+  # Disks whose roots overlap name one file with two paths, which only the adapter's `c:Fil.Adapter.location/2` sees.
+  defp same_file?(src, dest) do
+    (src.path == dest.path and Disk.same_storage?(src.disk, dest.disk)) or same_location?(src, dest)
+  end
+
+  defp same_location?(
+         %Ref{disk: %Disk{adapter: {module, src_state}}} = src,
+         %Ref{disk: %Disk{adapter: {module, dest_state}}} = dest
+       ) do
+    Code.ensure_loaded?(module) and function_exported?(module, :location, 2) and
+      module.location(src_state, src.path) == module.location(dest_state, dest.path)
+  end
+
+  defp same_location?(_src, _dest), do: false
 
   defp execute(:native, op, _src, _dest), do: Op.run(op)
 

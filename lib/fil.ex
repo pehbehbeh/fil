@@ -909,9 +909,11 @@ defmodule Fil do
   ref, or a bare path on the source's disk.
 
   A copy or a move onto its own path leaves the file where it is, also between two disks of the same storage
-  (`Fil.Disk.same_storage?/2`), and returns the destination ref. It still fails with a `Fil.NotFoundError` when the
-  file is missing or a directory, with a `Fil.AlreadyExistsError` when the call is exclusive (`if_exists: :error`),
-  and with a `Fil.AccessDeniedError` on a read-only disk.
+  (`Fil.Disk.same_storage?/2`), and returns the destination ref. So does one between two disks whose roots overlap, such
+  as Local disks at `/data` and `/data/avatars`, on the adapters with `c:Fil.Adapter.location/2` (Local, Memory, S3
+  and Azure Blob). It still fails with a `Fil.NotFoundError` when the file is missing or a directory, with a
+  `Fil.AlreadyExistsError` when the call is exclusive (`if_exists: :error`), and with a `Fil.AccessDeniedError` on a
+  read-only disk.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> other = Fil.disk(adapter: Fil.Adapter.Memory, root: "other")
@@ -956,9 +958,7 @@ defmodule Fil do
   destination, the source stays where it was, and the error is the delete's, with `op: :rename` and the source's path
   and disk.
 
-  A move onto its own path leaves the file where it is, as described in `cp/2`. Disks whose roots overlap, such as
-  Local disks at `/data` and `/data/avatars`, aren't the same storage, so a move from one to the other that names the
-  same file twice deletes it.
+  A move onto its own path leaves the file where it is, as described in `cp/2`.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> Fil.write!(disk, "draft.txt", "World")

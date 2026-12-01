@@ -29,11 +29,18 @@ defmodule Fil.AdapterCase do
           |> Fil.disk()
           |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
         end
+
+        def fil_nested_disk(%{tmp_dir: tmp_dir}) do
+          Fil.disk(adapter: Fil.Adapter.Local, root: Path.join(tmp_dir, "primary/nested"))
+        end
       end
 
   `fil_other_disk/1` builds the second disk for the cross-disk tests. It defaults to a local disk in the test's
   temporary directory and can be overridden. Every case gets `@moduletag :tmp_dir`, so ExUnit gives each test its own
   directory.
+
+  `fil_nested_disk/1` builds a disk of the same adapter whose root is the directory `nested` on the disk under test, for
+  the tests of overlapping roots. It has no default, because only the adapter knows how to nest a root.
 
   `fil_request/4` sends the requests of the signed URL tests. It defaults to `plug_request/4`, which serves the disk
   with `Fil.Plug`, for disks that sign with `Fil.Plugin.URL`. Override it when the storage signs its own URLs, and send
@@ -186,6 +193,9 @@ defmodule Fil.AdapterCase do
 
   @doc "Builds the second disk, used by the cross-disk tests."
   @callback fil_other_disk(map()) :: Fil.Disk.t()
+
+  @doc "Builds a disk of the same adapter whose root is the directory `nested` of the disk under test."
+  @callback fil_nested_disk(map()) :: Fil.Disk.t()
 
   @doc """
   Sends a request to a URL the disk built, and returns `{status, headers, body}`. `opts` has the request's `:body` (a
@@ -1301,6 +1311,22 @@ defmodule Fil.AdapterCase do
           # A copy through a stream would have written the file again, without its content type.
           assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(source)
         end
+      end
+
+      test "a copy or a move onto itself from a disk rooted inside the other leaves the file as it is", context do
+        %{disk: disk} = context
+        nested = fil_nested_disk(context)
+        assert {:ok, source} = Fil.write(disk, "nested/a.txt", "a")
+        nested_source = Fil.ref(nested, "a.txt")
+
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3],
+            {src, dest} <- [{source, nested_source}, {nested_source, source}] do
+          assert {:ok, ^dest} = copy_or_move.(src, dest, [])
+          assert {:error, %Fil.AlreadyExistsError{}} = copy_or_move.(src, dest, if_exists: :error)
+          assert Fil.read(disk, "nested/a.txt") == {:ok, "a"}
+        end
+
+        assert {:error, %Fil.NotFoundError{}} = Fil.rename(disk, "nested/nope.txt", Fil.ref(nested, "nope.txt"))
       end
 
       test "a copy or a move of a missing file or a directory onto itself is not found", %{disk: disk} do

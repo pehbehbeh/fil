@@ -470,6 +470,9 @@ defmodule Fil.Adapter.S3 do
   def address(state), do: {state.endpoint, state.region, state.bucket, state.prefix}
 
   @impl Fil.Adapter
+  def location(state, path), do: {state.endpoint, state.region, state.bucket, ObjectStore.key(state, path)}
+
+  @impl Fil.Adapter
   def read(state, path, opts) do
     case ByteRange.from_options(opts) do
       nil -> read_object(state, path, opts)
