@@ -237,6 +237,27 @@ defmodule Fil.Adapter.AzureBlob do
   in it fails, and `Fil.rm_rf/3` removes the files and leaves the directories. So an empty directory counts for
   `Fil.dir?/1` there, where on a flat account a directory needs a blob under it.
 
+  ### Files a browser runs
+
+  Azure sends a file with the content type it was stored with and without a `content-disposition` (unless the file was
+  uploaded outside `Fil` with one), so the browser shows it inline. An HTML, SVG, XML or JavaScript file opened from
+  `Fil.url/3` or `Fil.signed_url/3` then runs its scripts, without the attachment or the sandbox that `Fil.Plug` gives
+  these types (see [Security](Fil.Plug.html#module-security)). An upload through `Fil.Plug` without `content_type:`, or
+  through `Fil.signed_upload/3` (a SAS can't bind the type), stores the type the client sends. `Fil.LiveView` stores the
+  type of the path's extension, and checks no extension with a wildcard-only `accept:`. So unless uploads are
+  restricted, any file can end up stored as one of these types.
+
+  The scripts run on the origin of the storage account, not on your application's, unless `:public_endpoint` (or a
+  custom domain in front of the storage) puts it on your application's domain. On a subdomain of it, they also get the
+  cookies the domain shares. A disposition covers only the URL it's signed into, and `Fil.url/3` takes none. For files
+  you don't trust:
+
+    * sign their URLs with `disposition: :attachment` (`rscd`), or give every signed URL of the disk that default with
+      `signed_url: [disposition: :attachment]` in `Fil.disk/1`, which turns images and PDFs into downloads too
+    * allow only types and extensions that browsers don't run, with `:content_types` and `:extensions` of
+      `Fil.Plugin.Validation` (see [Upload URLs](Fil.Plugin.Validation.html#module-upload-urls) for direct uploads)
+    * give `:public_endpoint` a domain of its own, not your application's or a subdomain of it
+
   ### Creating the container
 
   A fresh Azurite has no containers, and every request to a missing one fails with `Fil.ConfigurationError`
