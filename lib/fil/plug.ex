@@ -46,6 +46,9 @@ if Code.ensure_loaded?(Plug) do
                 doc: """
                 The path to serve under, e.g. `"/storage/uploads"`. Requests outside it pass through untouched, which is
                 how the plug sits in an endpoint. Without it, the plug serves every request it gets, as with `forward`.
+                It may be percent-encoded or not (`"/my files"` and `"/my%20files"` are the same path), and a request
+                matches it in any encoding. The `:base_url` of `Fil.Plugin.URL` has to be percent-encoded, because the
+                signature covers the path as the request sends it.
                 """
               ],
               public: [
@@ -264,7 +267,13 @@ if Code.ensure_loaded?(Plug) do
     def init(opts) do
       opts = NimbleOptions.validate!(opts, @schema)
 
-      Keyword.update(opts, :at, [], &String.split(&1, "/", trim: true))
+      Keyword.update(opts, :at, [], &mount_path/1)
+    end
+
+    defp mount_path(at) do
+      at
+      |> String.split("/", trim: true)
+      |> Enum.map(&decode_segment/1)
     end
 
     @impl Plug
@@ -273,7 +282,7 @@ if Code.ensure_loaded?(Plug) do
 
       # Only disks that sign with `Fil.Plugin.URL` have a secret. Requests for any other disk (an S3 disk in production,
       # for example) pass through unless the plug is public, so the plug can stay in the endpoint in every environment.
-      with true <- Enum.take(conn.path_info, length(at)) == at,
+      with true <- mounted?(conn.path_info, at),
            disk = Fil.Disk.resolve(opts[:disk]),
            secret = Fil.Plugin.URL.secret(disk),
            true <- opts[:public] or secret != nil do
@@ -286,6 +295,24 @@ if Code.ensure_loaded?(Plug) do
       else
         _outside_or_not_served -> conn
       end
+    end
+
+    # `path_info` keeps the percent-encoding of the request, and `at` is decoded.
+    defp mounted?(path_info, at) do
+      segments =
+        path_info
+        |> Enum.take(length(at))
+        |> Enum.map(&decode_segment/1)
+
+      segments == at
+    end
+
+    # A segment that isn't valid percent-encoding (`"100%"`) is compared as it's written, in `at` and in the request
+    # alike, whether this Elixir version's `URI.decode/1` keeps the `%` or raises on it.
+    defp decode_segment(segment) do
+      URI.decode(segment)
+    rescue
+      ArgumentError -> segment
     end
 
     @doc """

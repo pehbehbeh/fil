@@ -1361,6 +1361,39 @@ defmodule Fil.PlugTest.OneDisk do
     Req.Test.verify!(__MODULE__)
   end
 
+  test "serves under an at: path with characters that need percent-encoding" do
+    disk =
+      [adapter: Fil.Adapter.Memory]
+      |> Fil.disk()
+      |> URL.attach(base_url: "http://localhost/my%20files", secret: "secret")
+
+    {:ok, _} = Fil.write(disk, "a.txt", "a")
+    {:ok, url} = Fil.signed_url(disk, "a.txt")
+    uri = URI.parse(url)
+
+    signed =
+      :get
+      |> conn(uri.path <> "?" <> uri.query)
+      |> Fil.Plug.call(Fil.Plug.init(at: "/my files", disk: disk))
+
+    assert {signed.status, signed.resp_body} == {200, "a"}
+
+    for {at, path} <- [{"/my files", "/my%20files"}, {"/my%20files", "/my%20files"}, {"/100%", "/100%25"}] do
+      public =
+        :get
+        |> conn(path <> "/a.txt")
+        |> Fil.Plug.call(Fil.Plug.init(at: at, disk: disk, public: true))
+
+      assert {public.status, public.resp_body} == {200, "a"}, "at: #{at}"
+    end
+
+    # Not valid percent-encoding, so compared as written.
+    assert :get
+           |> conn("/my%zz/a.txt")
+           |> Fil.Plug.call(Fil.Plug.init(at: "/my%zz", disk: disk, public: true))
+           |> Map.fetch!(:halted)
+  end
+
   test "passes requests for a disk that doesn't sign URLs through", %{tmp_dir: tmp_dir} do
     local = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
     s3 = Fil.disk(adapter: Fil.Adapter.S3, bucket: "bucket")
