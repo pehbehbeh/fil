@@ -1308,7 +1308,6 @@ defmodule Fil.AdapterCase do
           assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} = copy_or_move.(source, dest, if_exists: :error)
 
           assert Fil.read(disk, "a.txt") == {:ok, "a"}
-          # A copy through a stream would have written the file again, without its content type.
           assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(source)
         end
       end

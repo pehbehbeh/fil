@@ -58,6 +58,14 @@ defmodule Fil.Plugin.ContentTypeTest do
     assert sent_content_type(fn -> Fil.cp(image, Fil.ref(disk(), "image.pdf"), content_type: "text/plain") end) ==
              "text/plain"
 
+    assert {:ok, stream} = Fil.stream(image)
+
+    assert sent_content_type(fn -> Fil.write(disk(), "image.pdf", stream, content_type: "text/plain") end) ==
+             "text/plain"
+
+    assert sent_content_type(fn -> Fil.rename(image, Fil.ref(disk(), "image.pdf"), content_type: "text/plain") end) ==
+             "text/plain"
+
     # The local filesystem stores no content type.
     local = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
     assert {:ok, report} = Fil.write(local, "report.bin", "%PDF")

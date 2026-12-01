@@ -595,10 +595,17 @@ defmodule Fil.Adapter.S3 do
     headers = if verify?, do: [Checksums.mode_header()], else: []
 
     case Client.request(state, :head, ObjectStore.key(state, path), headers: headers) do
-      {:ok, %{status: 200} = response} -> download(state, ObjectStore.key(state, path), response, verify?, opts)
-      {:ok, %{status: 404}} -> with {:ok, content} <- read(state, path, opts), do: {:ok, [content], found(content)}
-      {:ok, response} -> {:error, Client.error(response)}
-      {:error, reason} -> {:error, reason}
+      {:ok, %{status: 200} = response} ->
+        download(state, ObjectStore.key(state, path), response, verify?, opts)
+
+      {:ok, %{status: 404}} ->
+        with {:ok, content} <- read(state, path, opts), do: {:ok, [content], %Stat{size: byte_size(content)}}
+
+      {:ok, response} ->
+        {:error, Client.error(response)}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -618,9 +625,6 @@ defmodule Fil.Adapter.S3 do
       {:error, error} -> {:error, error}
     end
   end
-
-  # Neither the HeadObject nor the GetObject after it said anything about the content type.
-  defp found(content), do: %Stat{size: byte_size(content)}
 
   defp get_into(state, key, check, range, relay) do
     range_headers = if range, do: [ObjectStore.range_header("range", range)], else: []

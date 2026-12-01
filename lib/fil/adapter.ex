@@ -138,11 +138,11 @@ defmodule Fil.Adapter do
 
   Optional. Without it, `Fil.stream/3` calls `c:read/3` and streams the file as one chunk.
 
-  Returns `{:ok, stream, stat}` with a `Fil.Stat` of what the check found, `nil` in each field it didn't, or `{:ok,
-  stream}` when it found nothing. `:size` is the size of the stream (of the range, when the call asked for one), and
-  `:content_type` the stored one. `Fil.write/4` passes both on when the stream is written, to another disk or in a copy
-  across disks: the size so that storage that needs it before the content (S3) can stream it too, and the content type
-  so that the copy keeps it, unless the call gives its own `content_type:`.
+  Returns `{:ok, stream, stat}` with a `Fil.Stat` of what the check found, `nil` in each field it didn't, or
+  `{:ok, stream}` when it found nothing. `:size` is the size of the stream (of the range, when the call asked for one),
+  and `:content_type` the stored one. `Fil.write/4` passes both on when the stream is written, to another disk or in a
+  copy across disks: the size so that storage that needs it before the content (S3) can stream it too, and the content
+  type so that the copy keeps it, unless the call gives its own `content_type:`.
 
   The stream is lazy: it reads the file only when it's enumerated, and again each time it is, in whatever process
   enumerates it. It yields binaries of any size and raises an error struct when reading fails (`Fil` fills in its

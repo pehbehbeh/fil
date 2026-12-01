@@ -1475,7 +1475,7 @@ defmodule Fil do
   end
 
   # The content type the adapter of `stream/3` found counts as given to the call, so `Fil.Plugin.ContentType` on the
-  # destination doesn't replace it. A plugin that transformed the read built a new stream, which has none.
+  # destination doesn't replace it.
   defp put_found_content_type(opts, %Sized{content_type: content_type}) when is_binary(content_type),
     do: Keyword.put_new(opts, :content_type, content_type)
 
