@@ -66,7 +66,7 @@ defmodule FilTest do
       disk =
         [adapter: Fil.Adapter.Memory]
         |> Fil.disk()
-        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       {:ok, disk: disk}
     end

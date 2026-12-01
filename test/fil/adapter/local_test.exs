@@ -6,7 +6,7 @@ defmodule Fil.Adapter.LocalTest do
   def fil_disk(%{tmp_dir: tmp_dir}) do
     [adapter: Local, root: Path.join(tmp_dir, "primary")]
     |> Fil.disk()
-    |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+    |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
   end
 
   describe "stream/2" do

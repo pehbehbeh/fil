@@ -755,7 +755,9 @@ defmodule Fil.Adapter.ZipTest do
 
       assert {:error, %Fil.UnsupportedError{reason: :no_callback}} = Fil.url(disk, "a.txt")
 
-      served = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      served =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+
       url = Fil.signed_url!(served, "a.txt")
 
       assert {200, _headers, "abc"} = Fil.AdapterCase.plug_request(served, :get, url, [])

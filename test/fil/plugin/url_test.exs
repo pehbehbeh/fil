@@ -5,11 +5,13 @@ defmodule Fil.Plugin.URLTest do
 
   @moduletag :tmp_dir
 
+  @secret "test-secret-of-at-least-32-bytes"
+
   setup %{tmp_dir: tmp_dir} do
     disk =
       [adapter: Fil.Adapter.Local, root: tmp_dir]
       |> Fil.disk()
-      |> URL.attach(base_url: "http://localhost/storage/", secret: "secret")
+      |> URL.attach(base_url: "http://localhost/storage/", secret: @secret)
 
     {:ok, disk: disk}
   end
@@ -100,13 +102,14 @@ defmodule Fil.Plugin.URLTest do
                |> URI.query_decoder()
                |> Enum.to_list()
 
-      assert URL.verify("secret", :put, path, query) == :ok
+      assert URL.verify(@secret, :put, path, query) == :ok
 
       for {name, changed} <- [{"content_type=image%2Fpng", "content_type=text%2Fhtml"}, {"size=48213", "size=1"}] do
-        assert URL.verify("secret", :put, path, String.replace(query, name, changed)) == {:error, :invalid_signature}
+        assert URL.verify(@secret, :put, path, String.replace(query, name, changed)) ==
+                 {:error, :invalid_signature}
       end
 
-      assert URL.verify("secret", :put, path, String.replace(query, "&if_exists=error", "")) ==
+      assert URL.verify(@secret, :put, path, String.replace(query, "&if_exists=error", "")) ==
                {:error, :invalid_signature}
     end
 
@@ -122,10 +125,15 @@ defmodule Fil.Plugin.URLTest do
 
       signature =
         :hmac
-        |> :crypto.mac(:sha256, "secret", "GET\n/storage/a.txt\n#{expires}")
+        |> :crypto.mac(:sha256, @secret, "GET\n/storage/a.txt\n#{expires}")
         |> Base.url_encode64(padding: false)
 
-      assert URL.verify("secret", :get, "/storage/a.txt", "expires=#{expires}&signature=#{signature}") == :ok
+      assert URL.verify(
+               @secret,
+               :get,
+               "/storage/a.txt",
+               "expires=#{expires}&signature=#{signature}"
+             ) == :ok
     end
 
     test "caps the expiry at 7 days, as on S3", %{disk: disk} do
@@ -166,14 +174,34 @@ defmodule Fil.Plugin.URLTest do
     disk = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
 
     assert_raise NimbleOptions.ValidationError, ~r/required :base_url option not found/, fn ->
-      URL.attach(disk, secret: "secret")
+      URL.attach(disk, secret: @secret)
+    end
+  end
+
+  test "needs a secret of at least 32 bytes", %{tmp_dir: tmp_dir} do
+    disk = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
+
+    for secret <- ["", String.duplicate("s", 31)] do
+      assert_raise NimbleOptions.ValidationError, ~r/at least 32 bytes/, fn ->
+        URL.attach(disk, base_url: "http://localhost", secret: secret)
+      end
+
+      configured =
+        Fil.disk(
+          adapter: Fil.Adapter.Local,
+          root: tmp_dir,
+          plugins: [{URL, :call, base_url: "http://localhost", secret: secret}]
+        )
+
+      assert_raise NimbleOptions.ValidationError, ~r/at least 32 bytes/, fn -> Fil.signed_url(configured, "a.txt") end
+      assert_raise NimbleOptions.ValidationError, ~r/at least 32 bytes/, fn -> URL.secret(configured) end
     end
   end
 
   test "secret/1 reads the secret from the disk", %{disk: disk, tmp_dir: tmp_dir} do
     plain = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
 
-    assert URL.secret(disk) == "secret"
+    assert URL.secret(disk) == @secret
     assert URL.secret(plain) == nil
 
     assert plain
@@ -182,8 +210,8 @@ defmodule Fil.Plugin.URLTest do
   end
 
   test "doesn't show the secret", %{disk: disk} do
-    refute inspect(disk) =~ "secret"
-    refute inspect(Fil.ref(disk, "a.txt")) =~ "secret"
+    refute inspect(disk) =~ @secret
+    refute inspect(Fil.ref(disk, "a.txt")) =~ @secret
   end
 
   test "Local and Memory build no URLs without it", %{tmp_dir: tmp_dir} do

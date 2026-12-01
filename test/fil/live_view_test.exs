@@ -332,7 +332,7 @@ defmodule Fil.LiveViewTest do
 
   describe "direct uploads" do
     setup %{disk: disk} do
-      {:ok, disk: URL.attach(disk, base_url: @base_url, secret: "secret")}
+      {:ok, disk: URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")}
     end
 
     test "consume the file the browser uploaded through Fil.Plug", %{disk: disk} do
@@ -490,7 +490,7 @@ defmodule Fil.LiveViewTest.OneDisk do
     assert {:ok, [avatar]} = LiveViewHelper.upload([%{name: "Me.PNG", content: "png"}], [accept: ~w(.png)], consume)
     assert {:ok, %Fil.Stat{content_type: "image/png"}} = Fil.stat(avatar)
 
-    signing = URL.attach(disk, base_url: @base_url, secret: "secret")
+    signing = URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
 
     view =
       LiveViewHelper.mount_direct(
@@ -555,7 +555,7 @@ defmodule Fil.LiveViewTest.OneDisk do
 
   describe "external/2" do
     setup %{disk: disk} do
-      {:ok, signing: URL.attach(disk, base_url: @base_url, secret: "secret")}
+      {:ok, signing: URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")}
     end
 
     test "signs an upload URL bound to the file", %{signing: disk} do
@@ -570,7 +570,7 @@ defmodule Fil.LiveViewTest.OneDisk do
 
       %URI{path: path, query: query} = URI.parse(url)
       assert path == "/storage/0b2e8b8e.png"
-      assert URL.verify("secret", :put, path, query) == :ok
+      assert URL.verify("test-secret-of-at-least-32-bytes", :put, path, query) == :ok
 
       assert %{"content_type" => "image/png", "size" => "3", "if_exists" => "error", "expires" => expires} =
                URI.decode_query(query)
@@ -642,7 +642,7 @@ defmodule Fil.LiveViewTest.OneDisk do
       validated =
         disk
         |> Fil.Plugin.Validation.attach(max_size: 2)
-        |> URL.attach(base_url: @base_url, secret: "secret")
+        |> URL.attach(base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
 
       assert {{:error, meta, _socket}, log} =
                with_log(fn -> Fil.LiveView.external(validated).(entry, LiveViewHelper.socket()) end)

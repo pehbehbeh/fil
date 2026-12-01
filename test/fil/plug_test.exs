@@ -16,7 +16,7 @@ defmodule Fil.PlugTest do
     disk =
       context
       |> Fil.DiskHelper.disk()
-      |> URL.attach(base_url: @base_url, secret: "secret")
+      |> URL.attach(base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
 
     {:ok, disk: disk}
   end
@@ -1082,7 +1082,7 @@ defmodule Fil.PlugTest.OneDisk do
     local =
       [adapter: Fil.Adapter.Local, root: tmp_dir]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "local-secret")
+      |> URL.attach(base_url: @base_url, secret: "local-secret-of-at-least-32-bytes")
 
     {:ok, local: local, memory: memory()}
   end
@@ -1091,7 +1091,7 @@ defmodule Fil.PlugTest.OneDisk do
   def memory do
     [adapter: Fil.Adapter.Memory, root: "uploads"]
     |> Fil.disk()
-    |> URL.attach(base_url: @base_url, secret: "memory-secret")
+    |> URL.attach(base_url: @base_url, secret: "memory-secret-of-at-least-32-bytes")
   end
 
   def nope, do: :nope
@@ -1152,7 +1152,7 @@ defmodule Fil.PlugTest.OneDisk do
       disk =
         [adapter: Fil.Adapter.Local, root: tmp_dir]
         |> Fil.disk()
-        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret")
+        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret-of-at-least-32-bytes")
 
       assert Fil.Disk.binds_uploads?(disk)
 
@@ -1174,12 +1174,12 @@ defmodule Fil.PlugTest.OneDisk do
       disk =
         [adapter: Fil.Adapter.Local, root: tmp_dir]
         |> Fil.disk()
-        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret")
-        |> URL.attach(base_url: @base_url, secret: "second-secret")
+        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret-of-at-least-32-bytes")
+        |> URL.attach(base_url: @base_url, secret: "second-secret-of-at-least-32-bytes")
 
       {:ok, _} = Fil.write(disk, "a.txt", "a")
       {:ok, url} = Fil.signed_url(disk, "a.txt")
-      second = URL.sign(@base_url, "second-secret", "a.txt", [])
+      second = URL.sign(@base_url, "second-secret-of-at-least-32-bytes", "a.txt", [])
 
       assert PlugHelper.request(:get, url, disk).status == 200
       assert PlugHelper.request(:get, second, disk).status == 403
@@ -1277,7 +1277,7 @@ defmodule Fil.PlugTest.OneDisk do
         req_options: [plug: {Req.Test, __MODULE__}]
       ]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "s3-secret")
+      |> URL.attach(base_url: @base_url, secret: "s3-disk-secret-of-at-least-32-bytes")
 
     {:ok, url} = Fil.signed_url(disk, "q3.pdf")
     assert String.starts_with?(url, @base_url)
@@ -1401,7 +1401,7 @@ defmodule Fil.PlugTest.OneDisk do
         req_options: [plug: {Req.Test, __MODULE__}]
       ]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "s3-secret")
+      |> URL.attach(base_url: @base_url, secret: "s3-disk-secret-of-at-least-32-bytes")
 
     {:ok, %{url: url}} = Fil.signed_upload(disk, "big.bin")
 
@@ -1421,7 +1421,7 @@ defmodule Fil.PlugTest.OneDisk do
     disk =
       [adapter: Fil.Adapter.Memory]
       |> Fil.disk()
-      |> URL.attach(base_url: "http://localhost/my%20files", secret: "secret")
+      |> URL.attach(base_url: "http://localhost/my%20files", secret: "test-secret-of-at-least-32-bytes")
 
     {:ok, _} = Fil.write(disk, "a.txt", "a")
     {:ok, url} = Fil.signed_url(disk, "a.txt")
@@ -1465,7 +1465,7 @@ defmodule Fil.PlugTest.OneDisk do
   describe "public: true" do
     test "serves downloads without a signature, on a disk with or without the plugin", %{tmp_dir: tmp_dir} do
       plain = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
-      signing = URL.attach(plain, base_url: @base_url, secret: "secret")
+      signing = URL.attach(plain, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
       {:ok, _} = Fil.write(plain, "avatars/1.png", "png")
 
       for disk <- [plain, signing] do
@@ -1569,7 +1569,7 @@ defmodule Fil.PlugTest.OneDisk do
     disk =
       [adapter: Fil.Adapter.Memory, root: "inline", signed_url: [disposition: :inline]]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "inline-secret")
+      |> URL.attach(base_url: @base_url, secret: "inline-secret-of-at-least-32-bytes")
 
     {:ok, _} = Fil.write(disk, "page.html", "<h1>Hi</h1>")
     {:ok, url} = Fil.signed_url(disk, "page.html")

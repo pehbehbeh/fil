@@ -317,7 +317,7 @@ defmodule Fil.Plugin.ValidationTest do
       signing =
         disk
         |> Validation.attach(max_size: 10, content_types: ["image/png"], extensions: ["png"])
-        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       assert {:ok, _upload} = Fil.signed_upload(signing, "a.png", size: 10, content_type: "image/png")
 
@@ -335,7 +335,7 @@ defmodule Fil.Plugin.ValidationTest do
       signing =
         disk
         |> Validation.attach(check: fn op -> if op.name == :signed_upload, do: {:error, :no_uploads}, else: :ok end)
-        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       assert reason(Fil.signed_upload(signing, "a.png")) == :no_uploads
       assert {:ok, _url} = Fil.signed_url(signing, "a.png")
@@ -351,7 +351,7 @@ defmodule Fil.Plugin.ValidationTest do
       signing =
         disk
         |> Validation.attach(max_size: 10, content_types: ["image/png"])
-        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       assert {:ok, _upload} = Fil.signed_upload(signing, "a.png")
     end
