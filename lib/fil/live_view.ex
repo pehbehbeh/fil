@@ -868,7 +868,6 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     defp sign(target, entry, opts) do
       ref = build_ref(target, entry, opts[:path])
       content_type = MIME.from_path(ref.path)
-      signed_at = System.os_time(:second)
 
       signed =
         with :ok <- check_extension(ref, opts[:extensions], :signed_upload) do
@@ -892,7 +891,7 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
            headers: upload.headers,
            fields: fields,
            path: ref.path,
-           signed_at: signed_at
+           signed_at: DateTime.to_unix(upload.signed_at)
          }}
       end
     end

@@ -578,6 +578,23 @@ defmodule Fil.LiveViewTest.OneDisk do
       assert_in_delta String.to_integer(expires), System.os_time(:second) + 300, 5
     end
 
+    test "takes only a file written after the upload was signed", %{disk: disk} do
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 3, upload_config: :avatar}
+      now = DateTime.utc_now(:second)
+      # Further from now than the allowance for clock differences, either way.
+      signed_before = signing_at(disk, DateTime.add(now, -60))
+      signed_after = signing_at(disk, DateTime.add(now, 60))
+
+      assert {:ok, meta, _socket} = Fil.LiveView.external(signed_before).(entry, LiveViewHelper.socket())
+      Fil.write!(disk, "0b2e8b8e.png", "png")
+      assert {:ok, %Fil.Ref{}} = Fil.LiveView.store_entry(disk, meta, entry)
+
+      assert {:ok, after_meta, _socket} = Fil.LiveView.external(signed_after).(entry, LiveViewHelper.socket())
+
+      assert {:error, %Fil.AlreadyExistsError{reason: :before_upload}} =
+               Fil.LiveView.store_entry(disk, after_meta, entry)
+    end
+
     test "leaves if-none-match out with if_exists: :overwrite", %{signing: disk} do
       entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 3, upload_config: :avatar}
 
@@ -759,6 +776,18 @@ defmodule Fil.LiveViewTest.OneDisk do
 
       assert_raise NimbleOptions.ValidationError, fn -> Fil.LiveView.entry_ref(disk, entry, extensions: ".png") end
     end
+  end
+
+  # A signing disk whose uploads say they were signed at `signed_at`, whatever the clock says.
+  defp signing_at(disk, signed_at) do
+    disk
+    |> Fil.attach(:signed_at, fn op, next, _opts ->
+      case next.(op) do
+        %Fil.Op{result: {:ok, upload}} = signed -> Fil.Op.put_result(signed, {:ok, %{upload | signed_at: signed_at}})
+        other -> other
+      end
+    end)
+    |> URL.attach(base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
   end
 
   # Answers a HEAD for an object of 3 bytes last modified at `datetime`.

@@ -750,8 +750,6 @@ defmodule Fil.Adapter.S3 do
   @impl Fil.Adapter
   def signed_upload(state, path, opts) do
     with :ok <- Client.check_credentials(state) do
-      signed_at = DateTime.utc_now(:second)
-      expires_at = DateTime.add(signed_at, Keyword.get(opts, :expires_in, 900))
       url = Client.public_object_url(state, ObjectStore.key(state, path))
 
       headers =
@@ -760,15 +758,14 @@ defmodule Fil.Adapter.S3 do
         |> Map.new()
         |> Map.delete("content-length")
 
-      presign_opts = [signed_at: signed_at, expires_at: expires_at] ++ opts
-
       {:ok,
        %{
          method: :put,
-         url: Client.presign(state, url, :put, presign_opts),
+         url: Client.presign(state, url, :put, opts),
          headers: headers,
          fields: [],
-         expires_at: expires_at
+         signed_at: Keyword.fetch!(opts, :signed_at),
+         expires_at: Keyword.fetch!(opts, :expires_at)
        }}
     end
   end

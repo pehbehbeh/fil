@@ -242,10 +242,11 @@ defmodule Fil.Adapter do
   Optional, like `c:signed_url/3`: without it, `Fil.signed_upload/2` returns a `Fil.UnsupportedError`, and
   `Fil.Plugin.URL` signs uploads for the disk instead.
 
-  `opts` has `:expires_in` (in seconds, at most 7 days), `:query` as for `c:signed_url/3`, and may have
-  `:content_type`, `:size` and `:if_exists`. The result is a `PUT` with the file as the body, or a `POST` with form
-  fields before it. Its headers are the ones the client has to send: `content-type` for `:content_type`,
-  `if-none-match: *` for `if_exists: :error`, and any the storage needs. `:expires_at` is when the URL stops working.
+  `opts` has `:signed_at` and `:expires_at` (both a `DateTime`, at most 7 days apart) as for `c:signed_url/3`, so the
+  adapter doesn't read the clock, `:query` as for `c:signed_url/3`, and may have `:content_type`, `:size` and
+  `:if_exists`. The result is a `PUT` with the file as the body, or a `POST` with form fields before it. Its headers
+  are the ones the client has to send: `content-type` for `:content_type`, `if-none-match: *` for `if_exists: :error`,
+  and any the storage needs. Its `:signed_at` and `:expires_at` are the ones from `opts`, `:expires_in` apart.
   The storage refuses an upload with another `content-type` or `content-length` where it can (see
   `c:binds_uploads?/1`), and with `if_exists: :error` one that finds a file at the path. A request with another path
   or method, or a changed parameter, writes nothing.

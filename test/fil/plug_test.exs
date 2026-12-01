@@ -128,7 +128,8 @@ defmodule Fil.PlugTest do
       {:ok, url} = Fil.signed_url(disk, "a.txt", expires_in: 1)
 
       # Signed with an expiry in the past: the same signature a URL gets once its time is up.
-      expired = URL.sign(@base_url, URL.secret(disk), "a.txt", expires_in: -1)
+      a_second_ago = DateTime.add(DateTime.utc_now(), -1)
+      expired = URL.sign(@base_url, URL.secret(disk), "a.txt", expires_at: a_second_ago)
 
       assert PlugHelper.request(:get, url, disk).status == 200
 
@@ -1221,7 +1222,8 @@ defmodule Fil.PlugTest.OneDisk do
 
       {:ok, _} = Fil.write(disk, "a.txt", "a")
       {:ok, url} = Fil.signed_url(disk, "a.txt")
-      second = URL.sign(@base_url, "second-secret-of-at-least-32-bytes", "a.txt", [])
+      in_a_minute = DateTime.add(DateTime.utc_now(), 60)
+      second = URL.sign(@base_url, "second-secret-of-at-least-32-bytes", "a.txt", expires_at: in_a_minute)
 
       assert PlugHelper.request(:get, url, disk).status == 200
       assert PlugHelper.request(:get, second, disk).status == 403
