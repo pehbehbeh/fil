@@ -39,38 +39,53 @@ defmodule Fil.Adapter.LocalTest do
     test "a move from the outer disk onto the same file on the inner one keeps it", %{tmp_dir: tmp_dir} do
       outer = Fil.disk(adapter: Local, root: tmp_dir)
       inner = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "sub"))
-      Fil.write!(outer, "sub/x.txt", "precious")
+      precious = Fil.write!(outer, "sub/x.txt", "precious")
+      moved = Fil.ref(inner, "x.txt")
 
-      assert {:ok, %Fil.Ref{path: "x.txt"}} = Fil.rename(Fil.ref(outer, "sub/x.txt"), Fil.ref(inner, "x.txt"))
-      assert Fil.read(outer, "sub/x.txt") == {:ok, "precious"}
+      assert Fil.rename(precious, moved) == {:ok, moved}
+      assert Fil.read(precious) == {:ok, "precious"}
     end
 
     test "follows a symlinked root, also to a file that doesn't exist yet", %{tmp_dir: tmp_dir} do
-      real = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "real"))
-      Fil.write!(real, "sub/x.txt", "precious")
-      File.ln_s!(Path.join(tmp_dir, "real/sub"), Path.join(tmp_dir, "link"))
-      linked = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "link"))
+      real_root = Path.join(tmp_dir, "real")
+      link_root = Path.join(tmp_dir, "link")
+      real = Fil.disk(adapter: Local, root: real_root)
+      precious = Fil.write!(real, "sub/x.txt", "precious")
+
+      real_root
+      |> Path.join("sub")
+      |> File.ln_s!(link_root)
+
+      linked = Fil.disk(adapter: Local, root: link_root)
+      missing = Fil.ref(real, "sub/new/y.txt")
 
       for copy_or_move <- [&Fil.cp/3, &Fil.rename/3] do
-        assert {:ok, _} = copy_or_move.(Fil.ref(linked, "x.txt"), Fil.ref(real, "sub/x.txt"), [])
-        assert Fil.read(real, "sub/x.txt") == {:ok, "precious"}
+        linked_precious = Fil.ref(linked, "x.txt")
+        assert {:ok, _} = copy_or_move.(linked_precious, precious, [])
+        assert Fil.read(precious) == {:ok, "precious"}
 
-        assert {:error, %Fil.NotFoundError{}} =
-                 copy_or_move.(Fil.ref(real, "sub/new/y.txt"), Fil.ref(linked, "new/y.txt"), [])
-
+        linked_missing = Fil.ref(linked, "new/y.txt")
+        assert {:error, %Fil.NotFoundError{}} = copy_or_move.(missing, linked_missing, [])
         refute Fil.exists?(real, "sub/new")
       end
     end
 
     test "follows a relative symlink with `..` from where it points", %{tmp_dir: tmp_dir} do
-      File.mkdir_p!(Path.join(tmp_dir, "a/b"))
-      File.ln_s!("b/..", Path.join(tmp_dir, "a/up"))
-      disk = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "a"))
-      other = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "a/up"))
-      Fil.write!(disk, "x.txt", "precious")
+      root = Path.join(tmp_dir, "a")
+      up = Path.join(root, "up")
 
-      assert {:ok, _} = Fil.rename(Fil.ref(other, "x.txt"), Fil.ref(disk, "x.txt"))
-      assert Fil.read(disk, "x.txt") == {:ok, "precious"}
+      root
+      |> Path.join("b")
+      |> File.mkdir_p!()
+
+      File.ln_s!("b/..", up)
+      disk = Fil.disk(adapter: Local, root: root)
+      other = Fil.disk(adapter: Local, root: up)
+      precious = Fil.write!(disk, "x.txt", "precious")
+      through_link = Fil.ref(other, "x.txt")
+
+      assert {:ok, _} = Fil.rename(through_link, precious)
+      assert Fil.read(precious) == {:ok, "precious"}
     end
   end
 
