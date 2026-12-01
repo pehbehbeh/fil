@@ -106,8 +106,9 @@ defmodule Fil.Plugin.Validation do
   loads it with `<script src>`. A wildcard such as `image/*` or `text/*` doesn't take any of these types, so they have
   to be listed by name, and only for disks whose files are never served from your application's origin.
 
-  A copy across disks writes without a `content_type:`, so content without a signature is checked by the destination's
-  extension, and fails with `{:content_type, nil}` without one.
+  A copy across disks declares the source's stored content type, and the content is checked against it. A source
+  without one, such as a file on the local filesystem, is checked by the destination's extension, and content without a
+  signature fails with `{:content_type, nil}` without one.
 
   ## Upload URLs
 

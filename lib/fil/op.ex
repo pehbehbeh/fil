@@ -608,7 +608,7 @@ defmodule Fil.Op do
   # the adapter gets none, instead of a check against a size nobody declared. A scan (`scan_content/4`) keeps the
   # bytes, and the stream stays a `Fil.Support.Sized`.
   defp found_size(%__MODULE__{name: :write, content: content} = op, %__MODULE__{content: %Sized{size: size}})
-       when not is_struct(content, Sized) do
+       when is_integer(size) and not is_struct(content, Sized) do
     if op.options[:size] == size, do: drop_size(op), else: op
   end
 
@@ -649,7 +649,8 @@ defmodule Fil.Op do
     if Code.ensure_loaded?(module) and function_exported?(module, :stream, 3) do
       module.stream(state, op.path, op.options)
     else
-      with {:ok, content} <- module.read(state, op.path, op.options), do: {:ok, [content], byte_size(content)}
+      with {:ok, content} <- module.read(state, op.path, op.options),
+           do: {:ok, [content], %Stat{size: byte_size(content)}}
     end
   end
 
@@ -723,14 +724,18 @@ defmodule Fil.Op do
     {:ok, refs}
   end
 
-  # Errors raised while the caller reads the stream get the same context as returned ones. A size the adapter found
-  # stays with its stream (`Fil.Support.Sized`).
-  defp to_result({:ok, stream, size}, %__MODULE__{name: :read, streaming: true} = op, caller) when is_integer(size) do
-    to_result({:ok, %Sized{stream: stream, size: size}}, op, caller)
+  # Errors raised while the caller reads the stream get the same context as returned ones. The size and the content
+  # type the adapter found stay with its stream (`Fil.Support.Sized`).
+  defp to_result(
+         {:ok, stream, %Stat{size: nil, content_type: nil}},
+         %__MODULE__{name: :read, streaming: true} = op,
+         caller
+       ) do
+    to_result({:ok, stream}, op, caller)
   end
 
-  defp to_result({:ok, stream, nil}, %__MODULE__{name: :read, streaming: true} = op, caller) do
-    to_result({:ok, stream}, op, caller)
+  defp to_result({:ok, stream, %Stat{} = stat}, %__MODULE__{name: :read, streaming: true} = op, caller) do
+    to_result({:ok, %Sized{stream: stream, size: stat.size, content_type: stat.content_type}}, op, caller)
   end
 
   defp to_result({:ok, stream}, %__MODULE__{name: :read, streaming: true}, caller) do

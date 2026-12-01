@@ -47,7 +47,7 @@ defmodule Fil.Adapter do
   `c:cp/4` and `c:rename/4` always get two different paths. `Fil` answers a copy or a move onto its own path with
   `c:stat/3`, also from another disk of the same storage or with the same `c:location/2`: the file stays where it is, an
   exclusive call fails with `Fil.AlreadyExistsError`, and a missing file or a directory fails with `Fil.NotFoundError`.
-  A copy keeps the content type, where the storage keeps one.
+  A copy keeps the content type, where the storage keeps one. Across disks, it comes with the stream from `c:stream/3`.
 
   The `:etag` that `c:stat/3` returns changes when a write changes the size of the file. A weak etag may miss other
   changes. What an adapter's etag covers is under Operations on the adapter's page.
@@ -138,9 +138,11 @@ defmodule Fil.Adapter do
 
   Optional. Without it, `Fil.stream/3` calls `c:read/3` and streams the file as one chunk.
 
-  Returns `{:ok, stream, size}` when the check found the size of the file, `{:ok, stream}` otherwise. `Fil.write/4`
-  passes the size on when the stream is written, to another disk or in a copy across disks, so storage that needs the
-  size before the content (S3) can stream it too.
+  Returns `{:ok, stream, stat}` with a `Fil.Stat` of what the check found, `nil` in each field it didn't, or
+  `{:ok, stream}` when it found nothing. `:size` is the size of the stream (of the range, when the call asked for one),
+  and `:content_type` the stored one. `Fil.write/4` passes both on when the stream is written, to another disk or in a
+  copy across disks: the size so that storage that needs it before the content (S3) can stream it too, and the content
+  type so that the copy keeps it, unless the call gives its own `content_type:`.
 
   The stream is lazy: it reads the file only when it's enumerated, and again each time it is, in whatever process
   enumerates it. It yields binaries of any size and raises an error struct when reading fails (`Fil` fills in its
@@ -148,7 +150,7 @@ defmodule Fil.Adapter do
   at the latest after the last chunk.
   """
   @callback stream(state(), path(), opts()) ::
-              {:ok, Enumerable.t()} | {:ok, Enumerable.t(), non_neg_integer()} | error()
+              {:ok, Enumerable.t()} | {:ok, Enumerable.t(), Stat.t()} | error()
 
   @doc """
   Writes `content`, creating parent directories as needed.

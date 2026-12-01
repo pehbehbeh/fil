@@ -243,8 +243,9 @@ defmodule Fil.Adapter.Memory do
   @impl Fil.Adapter
   def stream(state, path, opts) do
     case :ets.lookup(store!(), key(state, path)) do
-      [{_key, content, _content_type, _mtime, _checksum}] ->
-        {:ok, Stream.flat_map([path], &read_chunks!(state, &1, opts)), byte_size(slice(content, opts))}
+      [{_key, content, content_type, _mtime, _checksum}] ->
+        stat = %Stat{size: byte_size(slice(content, opts)), content_type: content_type}
+        {:ok, Stream.flat_map([path], &read_chunks!(state, &1, opts)), stat}
 
       [] ->
         {:error, %Fil.NotFoundError{reason: :enoent}}

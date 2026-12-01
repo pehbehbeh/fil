@@ -185,9 +185,9 @@ defmodule Fil.Adapter.ZipTest do
       disk = zip_disk(archives, bytes)
       %Fil.Disk{adapter: {Zip, state}} = disk
 
-      assert {:ok, _stream, size} = Zip.stream(state, "deflated.txt", [])
+      assert {:ok, _stream, %Fil.Stat{size: size}} = Zip.stream(state, "deflated.txt", [])
       assert size == byte_size(@guide)
-      assert {:ok, _stream, 10} = Zip.stream(state, "deflated.txt", offset: 5, length: 10)
+      assert {:ok, _stream, %Fil.Stat{size: 10}} = Zip.stream(state, "deflated.txt", offset: 5, length: 10)
     end
 
     test "list a directory entry even when it's empty", %{disk: disk} do

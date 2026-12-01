@@ -1308,7 +1308,6 @@ defmodule Fil.AdapterCase do
           assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} = copy_or_move.(source, dest, if_exists: :error)
 
           assert Fil.read(disk, "a.txt") == {:ok, "a"}
-          # A copy through a stream would have written the file again, without its content type.
           assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(source)
         end
       end
@@ -1383,6 +1382,27 @@ defmodule Fil.AdapterCase do
         assert ref.disk == other_disk
         assert Fil.read(other_disk, "moved.txt") == {:ok, "content"}
         assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, "moving.txt")
+      end
+
+      test "a copy or a move across disks keeps the content type, as does a write of a stream", %{disk: disk} do
+        # The destination stores every content type it's given, so it shows what the source passed on.
+        Fil.Adapter.Memory.checkout()
+        copies = Fil.disk(adapter: Fil.Adapter.Memory, root: "copies")
+
+        assert {:ok, source} = Fil.write(disk, "image.bin", "PNG", content_type: "image/png")
+        # `nil` where the storage keeps no content type.
+        assert {:ok, %Fil.Stat{content_type: content_type}} = Fil.stat(source)
+        assert content_type in ["image/png", nil]
+
+        assert {:ok, copy} = Fil.cp(source, Fil.ref(copies, "copy.bin"))
+        assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(copy)
+
+        assert {:ok, stream} = Fil.stream(source)
+        assert {:ok, written} = Fil.write(copies, "written.bin", stream)
+        assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(written)
+
+        assert {:ok, moved} = Fil.rename(source, Fil.ref(copies, "moved.bin"))
+        assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(moved)
       end
 
       ## ----------------------------------------------------------------
