@@ -1,5 +1,6 @@
 defmodule Fil.Adapter.S3Test do
   alias Fil.Adapter.S3
+  alias Fil.Adapter.S3Test.LargeCopy
   alias Fil.AdapterCase
   alias Fil.ReqStub
 
@@ -11,6 +12,7 @@ defmodule Fil.Adapter.S3Test do
 
   @mib 1_048_576
   @part 5 * @mib
+  @large 6 * 1024 ** 3
 
   @access_key_id "AKIDEXAMPLE"
   @secret_access_key "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
@@ -1477,6 +1479,142 @@ defmodule Fil.Adapter.S3Test do
     end
   end
 
+  describe "copies over 5 GiB" do
+    test "a copy that CopyObject refuses is copied in parts when the source is over 5 GiB" do
+      for code <- ["InvalidRequest", "EntityTooLarge"] do
+        stub([response(400, error_xml(code)), large_head() | large_copy_responses()])
+
+        assert {:ok, ref} = Fil.cp(disk(), "a.bin", "copy.bin")
+        assert ref.path == "copy.bin"
+
+        [copy_object, head, create | rest] = requests()
+        {parts, [complete]} = Enum.split(rest, -1)
+
+        assert header(copy_object, "x-amz-copy-source") == "/bucket/a.bin"
+        assert {head.method, head.request_path} == {"HEAD", "/a.bin"}
+        assert {create.method, create.request_path, create.query_params} == {"POST", "/copy.bin", %{"uploads" => ""}}
+
+        for {part, number} <- Enum.with_index(parts, 1) do
+          assert {part.method, part.request_path} == {"PUT", "/copy.bin"}
+          assert part.query_params == %{"partNumber" => Integer.to_string(number), "uploadId" => "UP"}
+          assert header(part, "x-amz-copy-source") == "/bucket/a.bin"
+          assert header(part, "x-amz-copy-source-if-match") == ~s("source-etag")
+          assert part.assigns.body == ""
+        end
+
+        # Equal parts of 512 MiB that cover the object without gaps or overlaps.
+        ranges = Enum.map(parts, &copied_range/1)
+        assert ranges == for(first <- 0..(@large - 1)//(512 * @mib), do: {first, first + 512 * @mib - 1})
+
+        assert {complete.method, complete.request_path, complete.query_params} ==
+                 {"POST", "/copy.bin", %{"uploadId" => "UP"}}
+
+        assert completed_parts(complete) == for(number <- 1..12, do: {Integer.to_string(number), ~s("e#{number}")})
+        assert header(complete, "if-none-match") == nil
+      end
+    end
+
+    # `Req.Test` takes `content-encoding` off the requests it decompresses, so this test answers them itself.
+    test "the upload keeps the content type, the metadata and the content headers of the source" do
+      disk = disk(req_options: [adapter: LargeCopy])
+      assert {:ok, _} = Fil.cp(disk, "a.bin", "copy.bin")
+
+      assert_received {LargeCopy, :post, "uploads=", headers}
+
+      assert %{
+               "content-type" => ["video/mp4"],
+               "x-amz-meta-owner" => ["ada"],
+               "cache-control" => ["max-age=60"],
+               "content-disposition" => ["attachment"],
+               "content-encoding" => ["gzip"]
+             } = headers
+
+      refute Map.has_key?(headers, "etag")
+      refute Map.has_key?(headers, "last-modified")
+    end
+
+    test "if_exists: :error is checked when the upload completes" do
+      stub(
+        [response(400, error_xml("InvalidRequest")), large_head(), response(200, initiate_xml("UP"))] ++
+          copy_part_responses(12) ++ [response(412, error_xml("PreconditionFailed")), response(204)]
+      )
+
+      assert {:error, %Fil.AlreadyExistsError{op: :cp, path: "copy.bin"}} =
+               Fil.cp(disk(), "a.bin", "copy.bin", if_exists: :error)
+
+      [copy_object | requests] = requests()
+      assert header(copy_object, "if-none-match") == "*"
+
+      assert [complete, abort] = Enum.take(requests, -2)
+      assert header(complete, "if-none-match") == "*"
+      assert {abort.method, abort.query_params} == {"DELETE", %{"uploadId" => "UP"}}
+    end
+
+    test "a source that changes during the copy aborts the upload and is a conflict" do
+      for failed <- [response(412, error_xml("PreconditionFailed")), response(200, error_xml("PreconditionFailed"))] do
+        stub([
+          response(400, error_xml("InvalidRequest")),
+          large_head(),
+          response(200, initiate_xml("UP")),
+          copy_part_response("e1"),
+          failed,
+          response(204)
+        ])
+
+        assert {:error, %Fil.ConflictError{reason: :source_changed, op: :cp, path: "a.bin"}} =
+                 Fil.cp(disk(), "a.bin", "copy.bin")
+
+        abort = List.last(requests())
+        assert {abort.method, abort.request_path, abort.query_params} == {"DELETE", "/copy.bin", %{"uploadId" => "UP"}}
+      end
+    end
+
+    test "a part that fails aborts the upload" do
+      stub([
+        response(400, error_xml("InvalidRequest")),
+        large_head(),
+        response(200, initiate_xml("UP")),
+        response(403, error_xml("AccessDenied")),
+        response(204)
+      ])
+
+      assert {:error, %Fil.AccessDeniedError{reason: "AccessDenied"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      assert ["PUT", "HEAD", "POST", "PUT", "DELETE"] == Enum.map(requests(), & &1.method)
+    end
+
+    test "a refused copy of a source of 5 GiB or less returns the error, and a missing source is not found" do
+      head = response(200, "", [{"content-length", Integer.to_string(5 * 1024 ** 3)}])
+      stub([response(400, error_xml("InvalidRequest")), head])
+
+      assert {:error, %Fil.UnknownError{reason: "InvalidRequest"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      stub([response(400, error_xml("EntityTooLarge")), head])
+
+      assert {:error, %Fil.InvalidContentError{reason: "EntityTooLarge"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      stub([response(400, error_xml("InvalidRequest")), response(404)])
+
+      assert {:error, %Fil.NotFoundError{reason: {:http_status, 404}}} = Fil.cp(disk(), "a.bin", "copy.bin")
+    end
+
+    test "a rename copies in parts and then deletes the source" do
+      stub(
+        Enum.concat([
+          [response(400, error_xml("InvalidRequest")), large_head()],
+          large_copy_responses(),
+          [response(204)]
+        ])
+      )
+
+      assert {:ok, ref} = Fil.rename(disk(), "a.bin", "copy.bin")
+      assert ref.path == "copy.bin"
+
+      delete = List.last(requests())
+      assert {delete.method, delete.request_path, delete.query_params} == {"DELETE", "/a.bin", %{}}
+    end
+  end
+
   describe "ls/2" do
     test "asks for one level and pages through the results" do
       stub([response(200, list_page_one()), response(200, list_page_two())])
@@ -2244,6 +2382,40 @@ defmodule Fil.Adapter.S3Test do
 
   defp part_response(etag), do: response(200, "", [{"etag", ~s("#{etag}")}])
 
+  # The HeadObject of a source of 6 GiB, too large for one CopyObject.
+  defp large_head do
+    response(200, "", [
+      {"content-length", Integer.to_string(@large)},
+      {"content-type", "video/mp4"},
+      {"etag", ~s("source-etag")},
+      {"last-modified", "Wed, 21 Oct 2015 07:28:00 GMT"},
+      {"x-amz-meta-owner", "ada"},
+      {"cache-control", "max-age=60"},
+      {"content-disposition", "attachment"}
+    ])
+  end
+
+  # The 12 parts of 512 MiB that copy 6 GiB, between the creation and the completion of the upload.
+  defp large_copy_responses do
+    [response(200, initiate_xml("UP")) | copy_part_responses(12)] ++ [response(200, completed_xml())]
+  end
+
+  defp copy_part_responses(count), do: for(number <- 1..count, do: copy_part_response("e#{number}"))
+
+  defp copy_part_response(etag) do
+    response(200, ~s(<CopyPartResult><ETag>"#{etag}"</ETag></CopyPartResult>))
+  end
+
+  # The first and the last byte of an UploadPartCopy's `x-amz-copy-source-range`.
+  defp copied_range(request) do
+    ["bytes=" <> first, last] =
+      request
+      |> header("x-amz-copy-source-range")
+      |> String.split("-")
+
+    {String.to_integer(first), String.to_integer(last)}
+  end
+
   defp initiate_xml(id) do
     """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -2498,4 +2670,51 @@ defmodule Fil.Adapter.S3Test do
   defp requests, do: ReqStub.requests(__MODULE__)
   defp request!, do: ReqStub.request!(__MODULE__)
   defp header(request, name), do: ReqStub.header(request, name)
+
+  defmodule LargeCopy do
+    @moduledoc false
+
+    # A Req adapter that answers a copy of 6 GiB in parts and sends the test each request's headers. `Req.Test` can't
+    # stand in: it takes `content-encoding` off every request, to decompress the body.
+
+    @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t()}
+    def run(request) do
+      # The upload's guard knows the test as its first caller.
+      callers = Process.get(:"$callers", [])
+      test = List.first(callers) || self()
+      send(test, {__MODULE__, request.method, request.url.query, request.headers})
+
+      {request, response(request.method, request.url.query)}
+    end
+
+    defp response(:put, nil), do: Req.Response.new(status: 400, body: "<Error><Code>InvalidRequest</Code></Error>")
+
+    defp response(:head, nil) do
+      Req.Response.new(
+        status: 200,
+        headers: [
+          {"content-length", Integer.to_string(6 * 1024 ** 3)},
+          {"content-type", "video/mp4"},
+          {"etag", ~s("source-etag")},
+          {"last-modified", "Wed, 21 Oct 2015 07:28:00 GMT"},
+          {"x-amz-meta-owner", "ada"},
+          {"cache-control", "max-age=60"},
+          {"content-disposition", "attachment"},
+          {"content-encoding", "gzip"}
+        ]
+      )
+    end
+
+    defp response(:post, "uploads="),
+      do:
+        Req.Response.new(
+          status: 200,
+          body: "<InitiateMultipartUploadResult><UploadId>UP</UploadId></InitiateMultipartUploadResult>"
+        )
+
+    defp response(:put, "partNumber=" <> _rest),
+      do: Req.Response.new(status: 200, body: ~s(<CopyPartResult><ETag>"e"</ETag></CopyPartResult>))
+
+    defp response(:post, "uploadId=UP"), do: Req.Response.new(status: 200, body: "<CompleteMultipartUploadResult/>")
+  end
 end
