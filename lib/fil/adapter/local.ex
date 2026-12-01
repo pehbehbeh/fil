@@ -416,23 +416,14 @@ defmodule Fil.Adapter.Local do
     with {:ok, from} <- full_path(state, src),
          {:ok, io} <- open_read(from) do
       try do
-        if onto_itself?(state, from, dest, opts) do
-          :ok
-        else
-          state
-          |> put_file(dest, &copy_into(&1, &2, io), opts)
-          |> at_dest(dest)
-        end
+        state
+        |> put_file(dest, &copy_into(&1, &2, io), opts)
+        |> at_dest(dest)
       after
         :file.close(io)
       end
     end
   end
-
-  # A copy onto its own path would put a new file there (and a symlink's target in place of the link). An exclusive one
-  # still goes through `put_file/4`, whose hard link fails with `:eexist`.
-  defp onto_itself?(state, from, dest, opts),
-    do: Keyword.get(opts, :if_exists, :overwrite) == :overwrite and full_path(state, dest) == {:ok, from}
 
   # The copy gets the source's permissions, like `File.cp/2` gives it.
   defp copy_into(tmp, tmp_io, io) do

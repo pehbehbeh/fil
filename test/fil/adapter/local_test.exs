@@ -264,17 +264,6 @@ defmodule Fil.Adapter.LocalTest do
         :file.close(reader)
       end
     end
-
-    test "copies onto their own path leave the file alone", %{disk: disk, tmp_dir: tmp_dir} do
-      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
-      full = Path.join(tmp_dir, "primary/a.txt")
-      %File.Stat{inode: inode} = File.stat!(full)
-
-      assert {:ok, _} = Fil.cp(disk, "a.txt", "a.txt")
-
-      assert %File.Stat{inode: ^inode} = File.stat!(full)
-      assert Fil.read(disk, "a.txt") == {:ok, "content"}
-    end
   end
 
   describe "copies and moves with if_exists: :error" do
