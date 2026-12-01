@@ -13,8 +13,8 @@ defmodule Fil.Support.Download do
 
   alias Fil.Support.Checksum
 
-  # The handle the request process relays its chunks with: the reader, the ref of the download's messages, the monitor
-  # of the reader, and how long to wait for the reader to ask for the next chunk.
+  # The handle the request process relays its chunks with: the reader, the ref of the download's messages, and the
+  # monitor of the reader.
   @enforce_keys [:to, :ref, :monitor, :idle_timeout]
   defstruct [:to, :ref, :monitor, :idle_timeout]
 

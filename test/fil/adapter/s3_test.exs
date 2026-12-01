@@ -1280,14 +1280,14 @@ defmodule Fil.Adapter.S3Test do
     end
 
     test "a reader that keeps within :stream_idle_timeout gets the whole content, however long it takes" do
-      chunks = Enum.map(1..20, &Integer.to_string/1)
+      chunks = Enum.map(1..30, &Integer.to_string/1)
       stub([response(200), response(200, chunks)])
 
       disk = disk(stream_idle_timeout: 100)
       assert {:ok, stream} = Fil.stream(disk, "a.txt")
 
       assert stream
-             |> Stream.each(fn _chunk -> Process.sleep(25) end)
+             |> Stream.each(fn _chunk -> Process.sleep(20) end)
              |> Enum.to_list() == chunks
     end
 

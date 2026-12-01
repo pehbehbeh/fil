@@ -73,8 +73,10 @@ defmodule Fil.Adapter.AzureBlobTest do
     end
 
     test "rejects a stream_idle_timeout that isn't a positive integer or :infinity" do
-      assert_raise ArgumentError, ~r/invalid value for :stream_idle_timeout/, fn ->
-        Fil.disk(adapter: AzureBlob, account: "acct", container: "c", stream_idle_timeout: 0)
+      for timeout <- [-1, 0, 1.5] do
+        assert_raise ArgumentError, ~r/invalid value for :stream_idle_timeout/, fn ->
+          Fil.disk(adapter: AzureBlob, account: "acct", container: "c", stream_idle_timeout: timeout)
+        end
       end
     end
 
