@@ -224,7 +224,7 @@ if Code.ensure_loaded?(Plug) do
 
     A signed download goes out with Plug's default `cache-control: max-age=0, private, must-revalidate`, even when your
     application set another, so a shared cache or CDN doesn't keep it and serve it without a signature. With
-    `public: true`, the plug keeps the `cache-control` your application set.
+    `public: true`, the plug keeps the `cache-control` your application set, and so does `send_file/3`.
 
     URLs that S3 and Azure sign themselves go to the storage, not through the plug. Sign downloads of files you don't
     trust with `disposition: :attachment` there, or store them with a type that browsers don't run. The attachment
