@@ -14,6 +14,8 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
 
   import Bitwise
 
+  require Entry
+
   @end_signature <<0x50, 0x4B, 0x05, 0x06>>
   @end_size 22
   @max_comment 65_535
@@ -182,21 +184,23 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
   defp header(fields, extras, {time, date}, {cd_offset, name_length}) do
     with {:ok, size, compressed_size, offset} <- zip64_sizes(extras, fields),
          entry_end = offset + @local_header_size + name_length + compressed_size,
-         :ok <- check_entry(fields.method, size, compressed_size, entry_end, cd_offset) do
+         :ok <- check_entry(fields.method, fields.flags, size, compressed_size, entry_end, cd_offset) do
       fields = %{fields | size: size, compressed_size: compressed_size, offset: offset}
       {:ok, Map.put(fields, :mtime, mtime(extras, time, date))}
     end
   end
 
   # No zip tool writes a stored entry whose sizes differ, or an entry that reaches into the central directory, so either
-  # means the archive is damaged. This also keeps a huge declared size from reading the rest of the archive.
-  defp check_entry(0, size, compressed_size, _end, _cd_offset) when size != compressed_size,
+  # means the archive is damaged. This also keeps a huge declared size from reading the rest of the archive. Encrypted
+  # entries are left alone (they're unsupported anyway): ZipCrypto's 12-byte header counts in the compressed size only.
+  defp check_entry(0, flags, size, compressed_size, _end, _cd_offset)
+       when size != compressed_size and not Entry.encrypted?(flags),
+       do: {:error, Archive.bad_archive(:central_directory)}
+
+  defp check_entry(_method, _flags, _size, _compressed_size, entry_end, cd_offset) when entry_end > cd_offset,
     do: {:error, Archive.bad_archive(:central_directory)}
 
-  defp check_entry(_method, _size, _compressed_size, entry_end, cd_offset) when entry_end > cd_offset,
-    do: {:error, Archive.bad_archive(:central_directory)}
-
-  defp check_entry(_method, _size, _compressed_size, _end, _cd_offset), do: :ok
+  defp check_entry(_method, _flags, _size, _compressed_size, _end, _cd_offset), do: :ok
 
   # An entry's content has to end before the next local header, or before the central directory after the last one,
   # because a part of a stored entry has no CRC-32: local fields longer than that space would move it onto bytes of

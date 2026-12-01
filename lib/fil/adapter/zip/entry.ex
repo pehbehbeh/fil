@@ -40,6 +40,9 @@ defmodule Fil.Adapter.Zip.Entry do
   @deflated 8
   @encrypted_flag 0x0001
 
+  @doc "Whether the general purpose flags of an entry mark it encrypted."
+  defguard encrypted?(flags) when (flags &&& @encrypted_flag) != 0
+
   @doc """
   The content of the entry, or the part `range` asks for. A stored entry's part is read on its own. A compressed entry's
   part is inflated from the start up to the end of the part, because deflate can't start in the middle. A whole entry
@@ -143,7 +146,7 @@ defmodule Fil.Adapter.Zip.Entry do
   # The entry's bytes as the archive holds them, compressed or not.
   defp stored_content(archive, entry, content_start), do: Archive.stream(archive, content_start, entry.compressed_size)
 
-  defp check_readable(%__MODULE__{flags: flags}) when (flags &&& @encrypted_flag) != 0,
+  defp check_readable(%__MODULE__{flags: flags}) when encrypted?(flags),
     do: {:error, %Fil.UnsupportedError{reason: :encrypted}}
 
   defp check_readable(%__MODULE__{method: method}) when method in [@stored, @deflated], do: :ok
