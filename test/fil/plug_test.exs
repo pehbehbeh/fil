@@ -63,6 +63,23 @@ defmodule Fil.PlugTest do
       assert Fil.read(disk, "avatars/a.png") == {:ok, "png"}
     end
 
+    test "query names with brackets are names of their own", %{disk: disk} do
+      {:ok, _} = Fil.write(disk, "a.txt", "hello")
+      {:ok, download} = Fil.signed_url(disk, "a.txt", disposition: :inline, query: [{"disposition[x]", "y"}])
+
+      get = PlugHelper.request(:get, download, disk)
+      assert {get.status, get_resp_header(get, "content-disposition")} == {200, ["inline"]}
+
+      {:ok, %{url: upload}} = Fil.signed_upload(disk, "b.txt", size: 3, query: [{"size[w]", "1"}])
+
+      put =
+        upload
+        |> PlugHelper.put("abc", [{"content-length", "3"}])
+        |> PlugHelper.call(disk)
+
+      assert put.status == 200
+    end
+
     test "an upload that doesn't match its URL is a 403 and writes nothing", %{disk: disk} do
       {:ok, %{url: url}} = Fil.signed_upload(disk, "a.png", content_type: "image/png", size: 3)
       headers = [{"content-type", "image/png"}, {"content-length", "3"}]
