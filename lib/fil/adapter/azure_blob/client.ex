@@ -176,6 +176,7 @@ defmodule Fil.Adapter.AzureBlob.Client do
     "LeaseIdMissing" => Fil.ConflictError,
     "LeaseIdMismatchWithBlobOperation" => Fil.ConflictError,
     "LeaseIdMismatchWithLeaseOperation" => Fil.ConflictError,
+    "InvalidBlockList" => Fil.ConflictError,
     "RequestBodyTooLarge" => Fil.InvalidContentError,
     "InvalidBlobOrBlock" => Fil.InvalidContentError,
     "Md5Mismatch" => Fil.ChecksumMismatchError,

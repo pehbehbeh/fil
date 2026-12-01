@@ -145,8 +145,9 @@ defmodule Fil.ConflictError do
   `Fil.Adapter.Local` and `Fil.Adapter.Memory` return it with `reason: :source_changed` for a move with
   `if_exists: :error` whose source a write replaced while it was moved (`Fil.Adapter.S3` can't check that). S3 returns
   it with `reason: "NoSuchUpload"` for an upload in parts that something else aborted while it ran, such as a lifecycle
-  rule. Retrying can help, as with `Fil.UnavailableError`, because the next attempt reads the file as it is then, or
-  starts a new upload.
+  rule. Azure returns it with `reason: "InvalidBlockList"` for an upload in blocks whose blocks a write to the same path
+  discarded before the upload committed them. Retrying can help, as with `Fil.UnavailableError`, because the next
+  attempt reads the file as it is then, or starts a new upload.
   """
 
   defexception [:op, :path, :disk, :reason]
