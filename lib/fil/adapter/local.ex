@@ -80,9 +80,9 @@ defmodule Fil.Adapter.Local do
 
   ### `Fil.cp/4`
 
-    * Uses `File.cp/2`.
-    * With `if_exists: :error`, copies to a temporary `.fil-` file instead and hard-links it to the destination, like a
-      write.
+    * Uses `:file.copy/2`.
+    * Copies to a temporary `.fil-` file, then moves it into place like a write, so readers never see a partial file.
+      The copy gets the source's permissions.
     * A copy that fails removes the directories it created, like a write.
     * Copying a directory to another path returns a `Fil.InvalidPathError`.
 
@@ -121,11 +121,11 @@ defmodule Fil.Adapter.Local do
 
   When a writer is killed before it's done (a request process that the server stops when the client disconnects, for
   example), `Fil`'s application removes its `.fil-` file and the directories it created once the process is gone. The
-  same goes for a copy with `if_exists: :error`. That's best effort: a filesystem that takes more than a second to
-  create the file or a directory after the kill (a slow network share) can leave it behind, and so can a crash of the
-  whole node (`kill -9`, a power loss). Local writes also work without the `:fil` application running, but then nothing
-  is removed after a kill. Stopping the application removes the temporary files of the writes in progress, so those
-  writes fail with a `Fil.NotFoundError`.
+  same goes for a copy. That's best effort: a filesystem that takes more than a second to create the file or a directory
+  after the kill (a slow network share) can leave it behind, and so can a crash of the whole node (`kill -9`, a power
+  loss). Local writes also work without the `:fil` application running, but then nothing is removed after a kill.
+  Stopping the application removes the temporary files of the writes in progress, so those writes fail with a
+  `Fil.NotFoundError`.
 
   ## Errors
 
@@ -263,9 +263,8 @@ defmodule Fil.Adapter.Local do
     with :ok <- check_openable(full), do: missing(:file.open(full, [:read, :raw, :binary]))
   end
 
-  # Opening a FIFO waits for a writer, and `File.read/1` and `File.cp/2` wait in the VM's file server, which holds up
-  # every other file call meanwhile. So reads and copies refuse what `stat` doesn't find, and a directory goes on to
-  # fail with `:eisdir`.
+  # Opening a FIFO waits for a writer, and `File.read/1` waits in the VM's file server, which holds up every other file
+  # call meanwhile. So reads and copies refuse what `stat` doesn't find, and a directory goes on to fail with `:eisdir`.
   defp check_openable(full) do
     with {:ok, stat} <- missing(File.stat(full)), {:ok, _stat} <- file_or_directory(stat), do: :ok
   end
@@ -410,21 +409,9 @@ defmodule Fil.Adapter.Local do
   defp file_or_directory(%File.Stat{type: type} = stat) when type in [:regular, :directory], do: {:ok, stat}
   defp file_or_directory(_stat), do: {:error, :enoent}
 
-  # A copy that mustn't replace a file is a write with the source's content: it goes to a temporary file, which is then
-  # hard-linked into place.
+  # A copy is a write with the source's content: it goes to a temporary file, which then takes the destination's place.
+  # `File.cp/2` would truncate an existing destination and write into it, so readers would see a partial file.
   defp copy(state, src, dest, opts) do
-    case Keyword.get(opts, :if_exists, :overwrite) do
-      :overwrite ->
-        with {:ok, from} <- full_path(state, src),
-             :ok <- check_openable(from),
-             do: transfer(&File.cp/2, state, src, dest)
-
-      :error ->
-        copy_new(state, src, dest, opts)
-    end
-  end
-
-  defp copy_new(state, src, dest, opts) do
     with {:ok, from} <- full_path(state, src),
          {:ok, io} <- open_read(from) do
       try do
