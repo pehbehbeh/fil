@@ -480,6 +480,19 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert query(request!())["delimiter"] == nil
     end
 
+    test "decodes the names Azure marks as encoded, and only those" do
+      blobs = """
+      <Blob><Name Encoded="true">a%25b.txt</Name><Properties><Content-Length>1</Content-Length></Properties></Blob>\
+      <Blob><Name>c%20d.txt</Name><Properties><Content-Length>1</Content-Length></Properties></Blob>\
+      <BlobPrefix><Name Encoded="true">sub%20dir/</Name></BlobPrefix>
+      """
+
+      stub([response(200, "<EnumerationResults><Blobs>#{blobs}</Blobs><NextMarker/></EnumerationResults>")])
+
+      assert {:ok, listed} = Fil.ls(disk(), ".")
+      assert Enum.map(listed, & &1.path) == ["a%b.txt", "c%20d.txt", "sub dir"]
+    end
+
     test "an unreadable listing is unavailable" do
       stub([response(200, "<EnumerationResults")])
 

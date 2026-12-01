@@ -148,6 +148,7 @@ defmodule Fil.Adapter.AzureBlob do
   ### `Fil.ls/3`
 
     * Uses List Blobs, with `delimiter=/` unless recursive, and fetches every page.
+    * Decodes the names Azure percent-encodes because XML can't hold them (`<Name Encoded="true">`).
 
   ### `Fil.cp/4`
 
@@ -815,7 +816,7 @@ defmodule Fil.Adapter.AzureBlob do
     with {:ok, result} <- list_request(state, params) do
       listed = XML.children(result, "Blobs")
       blobs = for blobs <- listed, blob <- XML.children(blobs, "Blob"), do: blob_listing(blob)
-      prefixes = for blobs <- listed, prefix <- XML.children(blobs, "BlobPrefix"), do: XML.text(prefix, "Name")
+      prefixes = for blobs <- listed, prefix <- XML.children(blobs, "BlobPrefix"), do: listed_name(prefix)
 
       {:ok, blobs, prefixes, XML.text(result, "NextMarker")}
     end
@@ -829,10 +830,23 @@ defmodule Fil.Adapter.AzureBlob do
     end
   end
 
+  # Azure percent-encodes a name with characters XML can't hold, and marks it with `Encoded="true"`.
+  defp listed_name(element) do
+    case XML.children(element, "Name") do
+      [{_tag, [{"Encoded", "true"}], _children} = name] ->
+        name
+        |> XML.text()
+        |> URI.decode()
+
+      [name] ->
+        XML.text(name)
+    end
+  end
+
   # A directory of a hierarchical namespace, and a blob whose name ends in `/` (an empty "folder" made by a tool), are
   # listed as directories.
   defp blob_listing(blob) do
-    name = XML.text(blob, "Name")
+    name = listed_name(blob)
 
     if folder?(metadata(blob, "hdi_isfolder")) or String.ends_with?(name, "/") do
       {name, %Stat{type: :directory}}
