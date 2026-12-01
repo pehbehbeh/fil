@@ -1336,6 +1336,13 @@ defmodule Fil.Adapter.S3Test do
       assert Enum.join(stream) == "34"
     end
 
+    test "a stream cuts a 206 that holds more than the range to the range" do
+      stub([response(200, "", [{"content-length", "10"}]), response(206, ["34", "567"])])
+
+      assert {:ok, stream} = Fil.stream(disk(), "a.txt", offset: 3, length: 3)
+      assert Enum.join(stream) == "345"
+    end
+
     test "a stream without a size from the HeadObject sends the range as it is" do
       stub([response(200), response(206, "789")])
 
