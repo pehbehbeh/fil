@@ -375,8 +375,9 @@ A `Fil.cp/3` or `Fil.rename/3` within one disk is a single `:cp` or `:rename` op
 `op.dest`. Across two disks, `Fil` streams from the source disk and writes the stream to the destination disk (and
 deletes the source after a rename), so each disk's plugins see ordinary reads, writes and deletes. In
 `Fil.Telemetry`, those operations are nested in a `:cp` or `:rename` event. A rename off a disk with
-`Fil.Plugin.ReadOnly` is refused before the read, so no plugin sees it. A plugin of your own that refuses deletes fails
-the rename on the delete, after the copy.
+`Fil.Plugin.ReadOnly` is refused before the read, so no plugin sees it. A plugin of your own that refuses `:rm` fails
+the rename on the delete, after the copy, and the copy stays at the destination, because `Fil` can't tell beforehand
+that a plugin of your own refuses deletes. To refuse every change to a disk, attach `Fil.Plugin.ReadOnly`.
 
 ## Writing other files
 

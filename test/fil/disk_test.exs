@@ -109,6 +109,38 @@ defmodule Fil.DiskTest do
     end
   end
 
+  describe "upload_binding/1" do
+    test "is :fil_plug when Fil.Plugin.URL has a secret, under any name and over a binding storage" do
+      local = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
+
+      assert local
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+             |> Fil.Disk.upload_binding() == :fil_plug
+
+      assert local
+             |> Fil.attach(:signer, {Fil.Plugin.URL, :call}, base_url: "http://localhost/storage", secret: "secret")
+             |> Fil.Disk.upload_binding() == :fil_plug
+
+      assert s3_disk()
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+             |> Fil.Disk.upload_binding() == :fil_plug
+    end
+
+    test "is :storage when the adapter binds uploads" do
+      assert Fil.Disk.upload_binding(s3_disk()) == :storage
+    end
+
+    test "is :none when nothing binds uploads" do
+      disk = Fil.disk(adapter: Fil.Adapter.AzureBlob, account: "acct", container: "c")
+
+      assert Fil.Disk.upload_binding(disk) == :none
+
+      assert disk
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage")
+             |> Fil.Disk.upload_binding() == :none
+    end
+  end
+
   describe "resolve/1" do
     test "raises when the function returns something else" do
       assert_raise ArgumentError, ~r/to return a Fil.Disk, got: :nope/, fn -> Fil.Disk.resolve(fn -> :nope end) end
@@ -152,4 +184,6 @@ defmodule Fil.DiskTest do
     expires = System.os_time(:second) + expires_in
     (expires - 10)..expires
   end
+
+  defp s3_disk, do: Fil.disk(adapter: Fil.Adapter.S3, bucket: "b", access_key_id: "AKID", secret_access_key: "secret")
 end
