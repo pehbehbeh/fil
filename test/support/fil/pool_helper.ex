@@ -3,8 +3,6 @@ defmodule Fil.PoolHelper do
 
   # A Finch pool with no free connection, for the cloud adapters' pool timeout. The only connection is held by a request
   # to a local socket that accepts and never answers, so the next request through the pool waits out `:pool_timeout`.
-  # Everything is started under the test's supervisor, so it stops with the test.
-
   import ExUnit.Callbacks, only: [start_supervised!: 1, start_supervised!: 2]
 
   @doc """
