@@ -159,7 +159,8 @@ defmodule Fil.Adapter.S3 do
 
   ### `Fil.ls/3`
 
-    * Uses ListObjectsV2, with `delimiter=/` unless recursive, and fetches every page.
+    * Uses ListObjectsV2, with `delimiter=/` unless recursive, and fetches every page. It asks for `encoding-type=url`,
+      so a key with a control character that another tool wrote doesn't break the listing (`Fil` leaves it out).
     * A recursive listing finds the directories in the keys, so an empty directory shows up only as a directory marker
       (an empty object whose key ends in `/`, as consoles create for a new folder), which is listed as the directory.
 
@@ -785,11 +786,21 @@ defmodule Fil.Adapter.S3 do
   ## Listing
   ## ------------------------------------------------------------------
 
-  # One page of ListObjectsV2, for `Fil.Support.ObjectStore`.
+  # One page of ListObjectsV2, for `Fil.Support.ObjectStore`. Without `encoding-type=url`, S3 sends a key with a
+  # character XML 1.0 can't hold (such as `\x01`) as it is, and the whole page fails to parse. Storages that ignore the
+  # parameter answer without `<EncodingType>`, and their names stay as they are.
   defp list_page(state, prefix, delimiter, token, max_keys) do
     with {:ok, result} <- list_request(state, list_params(prefix, delimiter, token, max_keys)) do
-      objects = for contents <- XML.children(result, "Contents"), do: object_listing(contents)
-      prefixes = for common_prefix <- XML.children(result, "CommonPrefixes"), do: XML.text(common_prefix, "Prefix")
+      decode = name_decoder(XML.text(result, "EncodingType"))
+      objects = for contents <- XML.children(result, "Contents"), do: object_listing(contents, decode)
+
+      prefixes =
+        for common_prefix <- XML.children(result, "CommonPrefixes") do
+          common_prefix
+          |> XML.text("Prefix")
+          |> decode.()
+        end
+
       next = if XML.text(result, "IsTruncated") == "true", do: XML.text(result, "NextContinuationToken")
 
       {:ok, objects, prefixes, next}
@@ -808,6 +819,7 @@ defmodule Fil.Adapter.S3 do
     Enum.reject(
       [
         {"list-type", "2"},
+        {"encoding-type", "url"},
         {"prefix", prefix},
         {"delimiter", delimiter},
         {"continuation-token", token},
@@ -817,10 +829,17 @@ defmodule Fil.Adapter.S3 do
     )
   end
 
+  # A `+` is a space (and `%2B` a `+`), as botocore decodes these names.
+  defp name_decoder("url"), do: &URI.decode_www_form/1
+  defp name_decoder(_encoding), do: & &1
+
   # A key ending in `/` is a directory marker (an empty "folder" made in a console), listed as the directory it stands
   # for.
-  defp object_listing(contents) do
-    key = XML.text(contents, "Key")
+  defp object_listing(contents, decode) do
+    key =
+      contents
+      |> XML.text("Key")
+      |> decode.()
 
     if String.ends_with?(key, "/") do
       {key, %Stat{type: :directory}}
