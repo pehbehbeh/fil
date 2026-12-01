@@ -237,8 +237,7 @@ defmodule Fil.Disk do
   def adapter(%__MODULE__{adapter: {module, _state}}), do: module
 
   @doc false
-  # Who makes an upload from `Fil.signed_upload/3` store only the size and content type it was signed with. With a
-  # secret, `Fil.Plugin.URL` signs the uploads itself and `Fil.Plug` checks them, whatever the storage could do.
+  # With a secret, `Fil.Plugin.URL` signs the uploads itself and `Fil.Plug` checks them, whatever the storage could do.
   @spec upload_binding(t()) :: :fil_plug | :storage | :none
   def upload_binding(%__MODULE__{adapter: {module, state}} = disk) do
     cond do

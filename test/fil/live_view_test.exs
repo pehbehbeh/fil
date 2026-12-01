@@ -680,7 +680,6 @@ defmodule Fil.LiveViewTest.OneDisk do
       assert Fil.read(disk, "a.png") == {:ok, "png"}
     end
 
-    # The browser reported 4 bytes, and the file at the path has 3.
     @tag :tmp_dir
     test "store_entry/4 refuses another file than the signed one, unless Fil.Plug checked it", %{tmp_dir: tmp_dir} do
       disk = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)

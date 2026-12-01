@@ -821,8 +821,9 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     defp check_uploaded(_ref, nil, _signed_at), do: :ok
 
     # The upload was signed with the content type of the path and the size the browser reported. Storage that doesn't
-    # enforce them (`Fil.Disk.upload_binding/1`, Azure) may hold another file, which is checked here. Where they're
-    # enforced, plugins may still have changed what's stored (`Fil.Plug` writes through them), so nothing is checked.
+    # enforce them (`Fil.Disk.upload_binding/1` is `:none`, as on Azure) may hold another file, which is checked here.
+    # Where they're enforced, plugins may still have changed what's stored (`Fil.Plug` writes through them), so nothing
+    # is checked.
     defp check_unbound(ref, stat, entry) do
       cond do
         Fil.Disk.upload_binding(ref.disk) != :none ->
