@@ -156,6 +156,14 @@ defmodule Fil.Adapter.AzureBlobTest do
 
       assert {:error, %Fil.UnavailableError{reason: :econnrefused}} = Fil.read(disk(), "a.txt")
     end
+
+    test "no free connection in the pool is unavailable" do
+      %{endpoint: endpoint, req_options: req_options} = Fil.PoolHelper.exhaust(__MODULE__.Finch)
+      disk = disk(endpoint: endpoint <> "/acct", req_options: req_options)
+
+      assert {:error, %Fil.UnavailableError{reason: :pool_timeout, op: :stat, path: "a.txt", disk: ^disk}} =
+               Fil.stat(disk, "a.txt")
+    end
   end
 
   describe "create_container/2" do

@@ -312,7 +312,7 @@ defmodule Fil.Support.ObjectStore do
 
   @doc """
   Sends a request with Req. Every status, 5xx included, comes back as a response, which the adapter maps. Only a failed
-  connection is an error here.
+  connection or a pool with no free connection (`reason: :pool_timeout`) is an error here.
   """
   @spec request(keyword()) :: {:ok, Req.Response.t()} | {:error, Fil.UnavailableError.t()}
   def request(options) do
@@ -321,6 +321,16 @@ defmodule Fil.Support.ObjectStore do
       {:error, %Req.TransportError{reason: reason}} -> {:error, %Fil.UnavailableError{reason: reason}}
       {:error, exception} -> {:error, %Fil.UnavailableError{reason: exception}}
     end
+  rescue
+    # `Finch.HTTP1.Pool` raises a plain `RuntimeError` when `:pool_timeout` passes, so the message is all that tells it
+    # apart from the exceptions that should still raise, such as bad `:req_options`. If Finch rewords it, the pool
+    # timeout raises again, and the adapters' pool timeout tests fail.
+    error in RuntimeError ->
+      if String.starts_with?(error.message, "Finch was unable to provide a connection") do
+        {:error, %Fil.UnavailableError{reason: :pool_timeout}}
+      else
+        reraise(error, __STACKTRACE__)
+      end
   end
 
   @doc """
