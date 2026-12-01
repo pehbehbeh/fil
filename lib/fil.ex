@@ -910,10 +910,10 @@ defmodule Fil do
 
   A copy or a move onto its own path leaves the file where it is, also between two disks of the same storage
   (`Fil.Disk.same_storage?/2`), and returns the destination ref. So does one between two disks whose roots overlap, such
-  as Local disks at `/data` and `/data/avatars`, on every adapter `Fil` ships (an adapter of your own needs
-  `c:Fil.Adapter.location/2` for it). It still fails with a `Fil.NotFoundError` when the file is missing or a
-  directory, with a `Fil.AlreadyExistsError` when the call is exclusive (`if_exists: :error`), and with a
-  `Fil.AccessDeniedError` on a read-only disk.
+  as Local disks at `/data` and `/data/avatars`, on the adapters with `c:Fil.Adapter.location/2` (Local, Memory, S3
+  and Azure Blob). It still fails with a `Fil.NotFoundError` when the file is missing or a directory, with a
+  `Fil.AlreadyExistsError` when the call is exclusive (`if_exists: :error`), and with a `Fil.AccessDeniedError` on a
+  read-only disk.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> other = Fil.disk(adapter: Fil.Adapter.Memory, root: "other")

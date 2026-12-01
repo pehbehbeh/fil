@@ -29,11 +29,18 @@ defmodule Fil.AdapterCase do
           |> Fil.disk()
           |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
         end
+
+        def fil_nested_disk(%{tmp_dir: tmp_dir}) do
+          Fil.disk(adapter: Fil.Adapter.Local, root: Path.join(tmp_dir, "primary/nested"))
+        end
       end
 
   `fil_other_disk/1` builds the second disk for the cross-disk tests. It defaults to a local disk in the test's
   temporary directory and can be overridden. Every case gets `@moduletag :tmp_dir`, so ExUnit gives each test its own
   directory.
+
+  `fil_nested_disk/1` builds a disk of the same adapter whose root is the directory `nested` on the disk under test, for
+  the tests of overlapping roots. It has no default, because only the adapter knows how to nest a root.
 
   `fil_request/4` sends the requests of the signed URL tests. It defaults to `plug_request/4`, which serves the disk
   with `Fil.Plug`, for disks that sign with `Fil.Plugin.URL`. Override it when the storage signs its own URLs, and send
@@ -1310,9 +1317,10 @@ defmodule Fil.AdapterCase do
         %{disk: disk} = context
         nested = fil_nested_disk(context)
         assert {:ok, source} = Fil.write(disk, "nested/a.txt", "a")
-        dest = Fil.ref(nested, "a.txt")
+        nested_source = Fil.ref(nested, "a.txt")
 
-        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3], {src, dest} <- [{source, dest}, {dest, source}] do
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3],
+            {src, dest} <- [{source, nested_source}, {nested_source, source}] do
           assert {:ok, ^dest} = copy_or_move.(src, dest, [])
           assert {:error, %Fil.AlreadyExistsError{}} = copy_or_move.(src, dest, if_exists: :error)
           assert Fil.read(disk, "nested/a.txt") == {:ok, "a"}

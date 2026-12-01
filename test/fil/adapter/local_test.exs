@@ -36,16 +36,6 @@ defmodule Fil.Adapter.LocalTest do
   end
 
   describe "overlapping roots" do
-    test "a move from the outer disk onto the same file on the inner one keeps it", %{tmp_dir: tmp_dir} do
-      outer = Fil.disk(adapter: Local, root: tmp_dir)
-      inner = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "sub"))
-      precious = Fil.write!(outer, "sub/x.txt", "precious")
-      moved = Fil.ref(inner, "x.txt")
-
-      assert Fil.rename(precious, moved) == {:ok, moved}
-      assert Fil.read(precious) == {:ok, "precious"}
-    end
-
     test "follows a symlinked root, also to a file that doesn't exist yet", %{tmp_dir: tmp_dir} do
       real_root = Path.join(tmp_dir, "real")
       link_root = Path.join(tmp_dir, "link")
@@ -68,6 +58,24 @@ defmodule Fil.Adapter.LocalTest do
         assert {:error, %Fil.NotFoundError{}} = copy_or_move.(missing, linked_missing, [])
         refute Fil.exists?(real, "sub/new")
       end
+    end
+
+    test "a move of a symlink onto its target on another disk replaces the target with the link", %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "a")
+      disk = Fil.disk(adapter: Local, root: root)
+      other = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "b"))
+      target = Fil.write!(other, "target.txt", "target")
+      File.mkdir_p!(root)
+
+      tmp_dir
+      |> Path.join("b/target.txt")
+      |> File.ln_s!(Path.join(root, "link.txt"))
+
+      link = Fil.ref(disk, "link.txt")
+
+      assert Fil.rename(link, target) == {:ok, target}
+      refute Fil.exists?(link)
+      assert Fil.read(target) == {:ok, "target"}
     end
 
     test "follows a relative symlink with `..` from where it points", %{tmp_dir: tmp_dir} do

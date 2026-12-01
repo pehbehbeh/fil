@@ -204,8 +204,6 @@ defmodule Fil.Adapter.S3 do
 
     * Compares `:endpoint`, `:region`, `:bucket` and the prefix from `:root`. Disks that differ only in credentials,
       `:public_endpoint`, `:path_style` or `:req_options` are the same storage.
-    * A copy or a move between two disks whose roots overlap compares the full keys, so `avatars/a.png` and `a.png` on
-      a disk at `avatars` in the same bucket are the same object.
 
   ## Details
 

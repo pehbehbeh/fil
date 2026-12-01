@@ -288,7 +288,8 @@ defmodule Fil.Adapter do
   Optional, but an adapter whose disks can have overlapping roots implements it. A copy or a move between two disks of
   the adapter whose locations are equal is one onto its own path (see the [contract](#module-contract)), so the file
   stays where it is instead of being copied onto itself and then deleted. Without this callback, only the same path on
-  the same storage (`Fil.Disk.same_storage?/2`) counts as the same file.
+  the same storage (`Fil.Disk.same_storage?/2`) counts as the same file. It must not raise: `Fil` calls it before the
+  copy or the move, outside the operation.
   """
   @callback location(state(), path()) :: term()
 

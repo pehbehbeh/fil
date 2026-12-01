@@ -86,11 +86,17 @@ defmodule Fil.Adapter.Local do
       The copy gets the source's permissions.
     * A copy that fails removes the directories it created, like a write.
     * Copying a directory to another path returns a `Fil.InvalidPathError`.
+    * Between two Local disks whose roots overlap, also through a symlink, two paths name the same file when their full
+      paths are equal with the symlinks in their parents followed. A hard link, or a name that differs only in case on
+      a case-insensitive filesystem, still names another file.
 
   ### `Fil.rename/4`
 
     * Uses `File.rename/2`, which moves directories too, but not onto their own path (see `Fil.cp/2`).
     * A move that fails removes the directories it created, like a write.
+    * Between two Local disks whose roots overlap, two paths name the same file as for `Fil.cp/4`. A move onto a hard
+      link of the source, or onto its name in another case on a case-insensitive filesystem, copies the file and then
+      deletes it.
     * With `if_exists: :error`, hard-links the file to the destination, then removes the source. Where the link fails
       with `:eperm` or `:enotsup` (a filesystem without hard links, or on Linux a file of another user with
       `fs.protected_hardlinks` on), it creates the destination with `O_EXCL` first and then moves the file there, like a
@@ -115,9 +121,6 @@ defmodule Fil.Adapter.Local do
   ### `Fil.Disk.same_storage?/2`
 
     * Compares the expanded `:root`, so `"priv/storage"` and its absolute path are the same storage.
-    * A copy or a move between two disks whose roots overlap, also through a symlink, compares the full paths with the
-      symlinks followed, so `/data/avatars/a.png` and `a.png` on a disk at `/data/avatars` are the same file. Hard links
-      and the case of a name on a case-insensitive filesystem aren't followed.
 
   ## Details
 
@@ -188,12 +191,19 @@ defmodule Fil.Adapter.Local do
   @impl Fil.Adapter
   def address(state), do: state.root
 
+  # The name itself isn't followed: a symlink is a file of its own, which a move replaces or removes.
   @impl Fil.Adapter
   def location(state, path) do
-    state.root
-    |> Path.join(path)
+    full =
+      state.root
+      |> Path.join(path)
+      |> Path.expand()
+
+    full
+    |> Path.dirname()
     |> Path.split()
     |> real_path("/", @max_links)
+    |> Path.join(Path.basename(full))
   end
 
   # Each callback works with the POSIX atoms from `File` and turns an error into a struct at the end (`to_error/1`).

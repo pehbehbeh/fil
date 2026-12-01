@@ -58,7 +58,7 @@ defmodule Fil.Support.Transfer do
          %Ref{disk: %Disk{adapter: {module, src_state}}} = src,
          %Ref{disk: %Disk{adapter: {module, dest_state}}} = dest
        ) do
-    function_exported?(module, :location, 2) and
+    Code.ensure_loaded?(module) and function_exported?(module, :location, 2) and
       module.location(src_state, src.path) == module.location(dest_state, dest.path)
   end
 
