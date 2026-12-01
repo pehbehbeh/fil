@@ -322,6 +322,19 @@ defmodule Fil.Adapter.S3Test do
 
       stub([response(400, error_xml("AuthorizationHeaderMalformed"), [{"x-amz-bucket-region", "us-west-2"}])])
       assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.read(disk(), "a.txt")
+
+      stub([response(400, error_xml("IllegalLocationConstraintException"), [{"x-amz-bucket-region", "ap-east-1"}])])
+      assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "ap-east-1"}}} = Fil.read(disk(), "a.txt")
+    end
+
+    test "a HEAD without a body is a configuration error if it names a region" do
+      stub([response(400, "", [{"x-amz-bucket-region", "us-west-2"}])])
+      assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.stat(disk(), "a.txt")
+    end
+
+    test "a 400 with another code is that error, even if it names a region" do
+      stub([response(400, error_xml("InvalidArgument"), [{"x-amz-bucket-region", "us-east-1"}])])
+      assert {:error, %Fil.UnknownError{reason: "InvalidArgument"}} = Fil.read(disk(), "a.txt")
     end
   end
 

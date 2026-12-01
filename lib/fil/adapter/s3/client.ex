@@ -191,6 +191,8 @@ defmodule Fil.Adapter.S3.Client do
     "ServiceUnavailable" => Fil.UnavailableError
   }
 
+  @wrong_region_codes [nil, "AuthorizationHeaderMalformed", "IllegalLocationConstraintException"]
+
   @doc """
   The `Fil` error of an S3 response. The error code decides before the status, because S3-compatible servers don't all
   send the status AWS does.
@@ -201,11 +203,17 @@ defmodule Fil.Adapter.S3.Client do
     code = ObjectStore.error_code(response.body)
 
     cond do
-      status == 301 or (status == 400 and is_binary(region)) -> %Fil.ConfigurationError{reason: {:wrong_region, region}}
+      wrong_region?(status, code, region) -> %Fil.ConfigurationError{reason: {:wrong_region, region}}
       Map.has_key?(@codes, code) -> struct(Map.fetch!(@codes, code), reason: code)
       true -> struct(status_error(status, code), reason: code || {:http_status, status})
     end
   end
+
+  # The cases botocore follows to another region. A HEAD has no body, so its 400 has no code. With any other code, the
+  # code decides: the header names the bucket's region, which may be the disk's own.
+  defp wrong_region?(301, _code, _region), do: true
+  defp wrong_region?(400, code, region) when is_binary(region), do: code in @wrong_region_codes
+  defp wrong_region?(_status, _code, _region), do: false
 
   # A 409 means an `if_exists: :error` write found a file only without another code: S3 sends 409 for other conflicts
   # too.

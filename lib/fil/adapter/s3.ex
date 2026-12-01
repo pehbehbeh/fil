@@ -292,12 +292,17 @@ defmodule Fil.Adapter.S3 do
   | `BadDigest` | `Fil.ChecksumMismatchError` |
   | a body that doesn't match its stored checksum | `Fil.ChecksumMismatchError`, `reason: :checksum_mismatch` |
   | a signed URL or upload on a disk without credentials | `Fil.UnsupportedError`, `reason: :missing_credentials` |
-  | `301`, or a `400` that gives another region | `Fil.ConfigurationError`, `reason: {:wrong_region, region}` |
+  | `301` | `Fil.ConfigurationError`, `reason: {:wrong_region, region}` |
+  | `AuthorizationHeaderMalformed`, `IllegalLocationConstraintException` | `Fil.ConfigurationError`, the same reason |
+  | a `400` without a code (the answer to a HEAD) | `Fil.ConfigurationError`, the same reason |
   | `SlowDown`, `OperationAborted`, `InternalError`, `ServiceUnavailable` | `Fil.UnavailableError` |
   | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing or upload ID | `Fil.UnavailableError` |
   | an uploaded part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
   | anything else, such as an unmapped code inside the `200` of a CopyObject or a completion | `Fil.UnknownError` |
+
+  `region` comes from the `x-amz-bucket-region` header. Without it, those `400`s map like any other code. With another
+  code, the header doesn't make a wrong region, because it names the bucket's region, which may be the disk's own.
   """
 
   @behaviour Fil.Adapter
