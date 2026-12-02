@@ -97,6 +97,9 @@ defmodule Fil.Adapter.Local do
 
     * Uses `File.rename/2`, which moves directories too, but not onto their own path (see `Fil.cp/2`).
     * A move that fails removes the directories it created, like a write.
+    * On one disk, a move onto the file the source already is (the source is a symlink to it or a hard link of it)
+      removes only the source, so the destination keeps its content. `File.rename/2` would make a symlink point to
+      itself.
     * Between two Local disks whose roots overlap, two paths name the same file as for `Fil.cp/4`. A move onto a hard
       link of the source, or onto its name in another case on a case-insensitive filesystem, copies the file and then
       deletes it.
@@ -497,11 +500,42 @@ defmodule Fil.Adapter.Local do
   end
 
   defp move(state, src, dest, opts) do
-    fun = if Keyword.get(opts, :if_exists, :overwrite) == :error, do: &move_new/2, else: &File.rename/2
+    fun = if Keyword.get(opts, :if_exists, :overwrite) == :error, do: &move_new/2, else: &move_over/2
 
     fun
     |> transfer(state, src, dest)
     |> at_dest(dest)
+  end
+
+  # `rename(2)` does nothing for a hard link of the destination, and turns a symlink to it into a link to itself.
+  defp move_over(from, to) do
+    if other_name?(from, to), do: File.rm(from), else: File.rename(from, to)
+  end
+
+  # Whether the source is a symlink to the destination or a hard link of it. On a case-insensitive filesystem (macOS),
+  # the destination can also be the source's own name in another case, which `rename(2)` renames.
+  defp other_name?(from, to) do
+    with {:ok, %File.Stat{type: :regular, major_device: device, inode: inode}} <- File.stat(from),
+         {:ok, {^device, ^inode}} <- file_id(to) do
+      symlink?(from) or other_entry?(from, to)
+    else
+      _other -> false
+    end
+  end
+
+  # Two names in one directory are two entries only if the directory lists both as they are.
+  defp other_entry?(from, to) do
+    dir = Path.dirname(from)
+    to_dir = Path.dirname(to)
+
+    if file_id(dir, &File.stat/1) == file_id(to_dir, &File.stat/1) do
+      case File.ls(dir) do
+        {:ok, names} -> Path.basename(from) in names and Path.basename(to) in names
+        {:error, _reason} -> false
+      end
+    else
+      true
+    end
   end
 
   # A hard link claims the destination only if it doesn't exist, and removing the source then completes the move.
@@ -570,8 +604,8 @@ defmodule Fil.Adapter.Local do
     {:error, reason}
   end
 
-  defp file_id(full) do
-    with {:ok, %File.Stat{major_device: device, inode: inode}} <- File.lstat(full), do: {:ok, {device, inode}}
+  defp file_id(full, stat \\ &File.lstat/1) do
+    with {:ok, %File.Stat{major_device: device, inode: inode}} <- stat.(full), do: {:ok, {device, inode}}
   end
 
   # A copy or move that fails because the destination exists, is a directory or is under a file has the destination's
