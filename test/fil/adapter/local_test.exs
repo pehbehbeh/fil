@@ -25,14 +25,14 @@ defmodule Fil.Adapter.LocalTest do
       assert Enum.join(part) == binary_part(content, 1_000, 140_000)
     end
 
-    # procfs files can't seek to their end, which a stream and a range need for the size.
     @tag skip: if(File.exists?("/proc/self/status"), do: false, else: "needs Linux's /proc")
     test "returns an error for a file that can't seek, also for a range" do
       disk = Fil.disk(adapter: Local, root: "/proc/self")
 
-      assert {:error, %Fil.UnknownError{reason: :einval, op: :read, path: "status"}} = Fil.stream(disk, "status")
+      assert {:error, %Fil.UnknownError{reason: :einval, op: :read, path: "status", disk: ^disk}} =
+               Fil.stream(disk, "status")
 
-      assert {:error, %Fil.UnknownError{reason: :einval, op: :read, path: "status"}} =
+      assert {:error, %Fil.UnknownError{reason: :einval, op: :read, path: "status", disk: ^disk}} =
                Fil.read(disk, "status", offset: 1, length: 5)
     end
   end

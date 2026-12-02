@@ -36,10 +36,13 @@ defmodule Fil.Adapter.Local do
     * A FIFO, a socket or a device file is missing, as for `Fil.stat/3`, because opening a FIFO would wait for a
       writer. The same goes for `Fil.stream/3` and the source of `Fil.cp/4`.
     * Ignores `verify_checksum: true`, because the filesystem stores no checksums.
+    * A file that can't seek to its end, such as one in `/proc`, returns an error for a range (`:einval`), because the
+      range needs the file's size. Without a range, it's read as usual.
 
   ### `Fil.stream/3`
 
-    * Opens the file once to check that it can be read.
+    * Opens the file once to check that it can be read, and to get its size. A file that can't seek to its end, such
+      as one in `/proc`, returns an error (`:einval`).
     * Each time the stream is read, reads the file in chunks of 64 KiB, from `offset:` on and up to `length:` bytes.
 
   ### `Fil.write/4`
@@ -287,7 +290,7 @@ defmodule Fil.Adapter.Local do
     end
   end
 
-  # procfs and sysfs files can't seek, so they have no size here (`:einval`).
+  # procfs files can't seek, so they have no size here (`:einval`).
   defp size_and_close(io) do
     :file.position(io, :eof)
   after
