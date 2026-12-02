@@ -118,9 +118,9 @@ defmodule Fil.Telemetry do
         sum("fil.stream.stop.bytes", tags: [:adapter])
       ]
 
-  A counter takes its measurement from the last part of its name unless `:measurement` says otherwise. A `:stop` has
-  no `:errors`, so the errors counter names `:duration`. Phoenix LiveDashboard skips events that lack the measurement,
-  and would never show the counter without it.
+  A counter takes its measurement from the last part of its name unless `:measurement` says otherwise, and counts only
+  events that have it. `[:fil, :op, :stop]` has no `:errors` measurement, so the errors counter names `:duration`.
+  Without it, reporters such as Phoenix LiveDashboard skip every error.
 
   Disks have no names. To tell two disks with the same adapter apart, map each disk to a name of your own in
   `:tag_values`:
