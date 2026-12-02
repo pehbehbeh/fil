@@ -606,6 +606,21 @@ defmodule Fil.Adapter.LocalTest do
     end
   end
 
+  describe "rename/2" do
+    test "between two hard links of one file leaves only the destination", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "c.txt", "content")
+      root = Path.join(tmp_dir, "primary")
+
+      root
+      |> Path.join("c.txt")
+      |> File.ln!(Path.join(root, "d.txt"))
+
+      assert {:ok, %Fil.Ref{path: "d.txt"}} = Fil.rename(disk, "c.txt", "d.txt")
+      refute Fil.exists?(disk, "c.txt")
+      assert Fil.read(disk, "d.txt") == {:ok, "content"}
+    end
+  end
+
   describe "rm/1" do
     test "refuses to delete a directory", %{disk: disk} do
       assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
@@ -642,6 +657,19 @@ defmodule Fil.Adapter.LocalTest do
 
       assert {:ok, dirs} = Fil.ls(disk, ".", recursive: true, type: :directory)
       assert Enum.map(dirs, & &1.path) == ["dir", "dir/outside", "loop"]
+    end
+
+    test "moved onto their target leave the target with its content", %{disk: disk} do
+      assert {:ok, _} = Fil.rename(disk, "dir/link.txt", "dir/a.txt")
+      refute Fil.exists?(disk, "dir/link.txt")
+      assert Fil.read(disk, "dir/a.txt") == {:ok, "a"}
+    end
+
+    test "moved onto another file replace that file with the link", %{disk: disk} do
+      assert {:ok, _} = Fil.write(disk, "dir/b.txt", "b")
+      assert {:ok, _} = Fil.rename(disk, "dir/link.txt", "dir/b.txt")
+      refute Fil.exists?(disk, "dir/link.txt")
+      assert Fil.read(disk, "dir/b.txt") == {:ok, "a"}
     end
 
     test "are removed by rm_rf, not what they point to", %{disk: disk, outside: outside} do
