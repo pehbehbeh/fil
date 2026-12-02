@@ -965,9 +965,10 @@ defmodule Fil do
   and disk.
 
   The delete across disks doesn't check that the source is still the version it copied, because `rm/2` has no
-  conditional delete. A write to the source during the move is lost: the move returns `{:ok, ref}`, the destination
-  holds the old content, and the new one is deleted. An app with other writers to the source can copy with `cp/3`
-  instead, and delete the source itself once it knows the source is unchanged.
+  conditional delete. A write to the source after the copy, or one during it that keeps the size, is lost: the move
+  returns `{:ok, ref}`, the destination holds the old content, and the new one is deleted. An app with other writers
+  to the source can copy with `cp/3` instead, and delete the source itself once it knows no writer changed it, for
+  example under a lock its writers share.
 
   A move onto its own path leaves the file where it is, as described in `cp/2`.
 
