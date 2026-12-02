@@ -24,6 +24,19 @@ defmodule Fil.Adapter.LocalTest do
       assert Enum.map(part, &byte_size/1) == [65_536, 65_536, 8_928]
       assert Enum.join(part) == binary_part(content, 1_000, 140_000)
     end
+
+    # `:file.position/2` with `:eof` returns `:einval` on procfs; matching it avoids a MatchError.
+    @tag skip: if(File.regular?("/proc/self/status"), do: false, else: "needs Linux's /proc")
+    test "a file that can't seek returns the mapped error", %{disk: disk, tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "primary")
+      File.mkdir_p!(root)
+      File.ln_s!("/proc/self/status", Path.join(root, "status"))
+
+      assert {:error, %Fil.UnknownError{reason: :einval}} = Fil.stream(disk, "status")
+
+      assert {:error, %Fil.UnknownError{reason: :einval}} =
+               Fil.read(disk, "status", offset: 0, length: 10)
+    end
   end
 
   describe "same storage" do
