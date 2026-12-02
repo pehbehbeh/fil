@@ -17,7 +17,7 @@ Add `fil` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:fil, "~> 0.5.0"}
+    {:fil, "~> 0.5.1"}
   ]
 end
 ```
@@ -33,7 +33,7 @@ In a script or a Livebook, `Mix.install/1` is enough:
 
 <!-- x-release-please-start-version -->
 ```elixir
-Mix.install([{:fil, "~> 0.5.0"}])
+Mix.install([{:fil, "~> 0.5.1"}])
 
 disk = Fil.disk(adapter: Fil.Adapter.Local, root: "storage")
 ```

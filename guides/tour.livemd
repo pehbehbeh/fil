@@ -2,7 +2,7 @@
 
 ```elixir
 Mix.install([
-  {:fil, "~> 0.5.0"}, # x-release-please-version
+  {:fil, "~> 0.5.1"}, # x-release-please-version
   {:kino, "~> 0.19"}
 ])
 ```
