@@ -217,20 +217,17 @@ if Code.ensure_loaded?(Plug) do
     a script (the sandbox only applies to documents). The default `attachment` doesn't have that problem. To send a type
     as it's stored, without a sandbox, leave it out of `:active_types`.
 
-    The type is the one stored with the file. On S3, Azure and memory disks, an upload through the plug stores the
-    request's `content-type`, so the client picks it, and so does a direct upload from `Fil.signed_upload/3` without
-    `content_type:`, unless the disk checks it with `Fil.Plugin.Validation`. A local disk stores no type, so it comes
-    from the extension.
+    The type is the one stored with the file, and a local disk stores none, so it comes from the extension. An upload
+    through the plug stores the request's `content-type`, so the client picks it, unless the disk checks it with
+    `Fil.Plugin.Validation`.
 
     A signed download goes out with Plug's default `cache-control: max-age=0, private, must-revalidate`, even when your
     application set another, so a shared cache or CDN doesn't keep it and serve it without a signature. With
     `public: true`, the plug keeps the `cache-control` your application set, and so does `send_file/3`.
 
-    URLs that S3 and Azure sign themselves go to the storage, not through the plug. Sign downloads of files you don't
-    trust with `disposition: :attachment` there, or store them with a type that browsers don't run. The attachment
-    only covers that one URL: the file still comes from the bucket's domain, and any other URL to it shows the HTML.
-    That matters when the bucket is on a subdomain of your application and shares its cookies, so give such a bucket a
-    domain of its own.
+    URLs that S3 and Azure sign themselves go to the storage, not through the plug, so none of this applies to them.
+    See Files a browser runs on [S3](Fil.Adapter.S3.html#module-files-a-browser-runs) and
+    [Azure Blob](Fil.Adapter.AzureBlob.html#module-files-a-browser-runs) for what to do instead.
     """
 
     @behaviour Plug
