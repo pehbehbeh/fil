@@ -119,8 +119,8 @@ defmodule Fil.Adapter.Local do
 
   ### `Fil.rm_rf/3`
 
-    * Walks the tree depth-first and removes it with `File.rm/1` and `File.rmdir/1`, listing directories with
-      `:file.list_dir_all/1`. It counts the files it removed.
+    * Uses `File.rm/1` and `File.rmdir/1`, depth-first, and lists directories with `:file.list_dir_all/1`. Counts the
+      files it removed.
     * Stops at the first directory it can't list or entry it can't remove, and returns that error, such as a
       `Fil.AccessDeniedError`. What it removed before stays removed.
     * Removes a symlink, not what it points to. The link counts as a file when it points to one.
@@ -715,15 +715,15 @@ defmodule Fil.Adapter.Local do
       {:ok, %File.Stat{type: :directory}} ->
         full
         |> remove_dir()
-        |> gone()
+        |> ok_if_missing()
 
       {:ok, _stat} ->
         full
         |> File.rm()
-        |> gone()
+        |> ok_if_missing()
 
       {:error, reason} ->
-        gone({:error, reason})
+        ok_if_missing({:error, reason})
     end
   end
 
@@ -745,8 +745,8 @@ defmodule Fil.Adapter.Local do
   end
 
   # Something else removed it meanwhile.
-  defp gone({:error, :enoent}), do: :ok
-  defp gone(result), do: result
+  defp ok_if_missing({:error, :enoent}), do: :ok
+  defp ok_if_missing(result), do: result
 
   ## ------------------------------------------------------------------
   ## Errors

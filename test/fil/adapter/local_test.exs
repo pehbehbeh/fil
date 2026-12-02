@@ -625,7 +625,7 @@ defmodule Fil.Adapter.LocalTest do
 
   describe "rm_rf/1" do
     @tag skip: @as_root && "permissions don't apply to root"
-    test "of a directory it can't read is :eacces", %{disk: disk, tmp_dir: tmp_dir} do
+    test "of a directory it can't read is denied access", %{disk: disk, tmp_dir: tmp_dir} do
       assert {:ok, _} = Fil.write(disk, "dir/secret/a.txt", "a")
       secret = Path.join(tmp_dir, "primary/dir/secret")
       File.chmod!(secret, 0o000)
