@@ -1797,6 +1797,25 @@ defmodule Fil.Adapter.S3Test do
       assert Enum.map(refs, & &1.path) == ["photos/2026", "photos/empty"]
     end
 
+    test "lists a name that's a file and a directory once per type" do
+      stub([response(200, file_and_directory_page())])
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :regular}, {"dir/x", :directory}]
+
+      stub([response(200, file_and_directory_page())])
+
+      assert {:ok, [directory]} = Fil.ls(disk(), "dir", type: :directory)
+      assert directory.path == "dir/x"
+    end
+
+    test "a wildcard finds the files under a directory named like a file" do
+      stub([response(200, file_and_directory_page()), response(200, keys_page(["dir/x/y"], nil))])
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "dir/*/y")
+      assert Enum.map(refs, & &1.path) == ["dir/x/y"]
+    end
+
     test "an unparsable body is unavailable" do
       stub([response(200, "not xml at all")])
 
@@ -2671,6 +2690,17 @@ defmodule Fil.Adapter.S3Test do
       <IsTruncated>#{next != nil}</IsTruncated>
       #{token}
       #{contents}
+    </ListBucketResult>
+    """
+  end
+
+  defp file_and_directory_page do
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult>
+      <IsTruncated>false</IsTruncated>
+      <Contents><Key>dir/x</Key><Size>1</Size></Contents>
+      <CommonPrefixes><Prefix>dir/x/</Prefix></CommonPrefixes>
     </ListBucketResult>
     """
   end

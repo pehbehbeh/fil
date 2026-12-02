@@ -175,6 +175,8 @@ defmodule Fil.Adapter.S3 do
       so a key with a control character that another tool wrote doesn't break the listing (`Fil` leaves it out).
     * A recursive listing finds the directories in the keys, so an empty directory shows up only as a directory marker
       (an empty object whose key ends in `/`, as consoles create for a new folder), which is listed as the directory.
+    * A name that's a file and a directory at once (the keys `x` and `x/y`, written by another tool) is listed twice,
+      once per type.
 
   ### `Fil.cp/4`
 
