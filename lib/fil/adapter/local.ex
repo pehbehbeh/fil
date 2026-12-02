@@ -115,7 +115,8 @@ defmodule Fil.Adapter.Local do
 
   ### `Fil.rm_rf/3`
 
-    * Uses `File.rm_rf/1` and counts the files it removed.
+    * Uses `File.rm_rf/1` and counts the files it removed. The root is emptied name by name, listed with
+      `:file.list_dir_all/1`.
     * Removes a symlink, not what it points to. The link counts as a file when it points to one.
     * `Fil.rm_rf(disk, ".")` removes what the root holds and keeps the root, also when the root is a symlink.
     * Removes files whose name starts with `.fil-` or isn't valid UTF-8 too, but doesn't count them.
@@ -689,14 +690,12 @@ defmodule Fil.Adapter.Local do
     full = Path.join(root, name)
 
     case rm_full(full) do
-      {:ok, removed} -> {:cont, {:ok, count + counted(name, removed)}}
+      {:ok, removed} -> {:cont, {:ok, if(counted?(name), do: count + removed, else: count)}}
       error -> {:halt, error}
     end
   end
 
-  defp counted(name, removed) do
-    if String.valid?(name) and not String.starts_with?(name, @tmp_prefix), do: removed, else: 0
-  end
+  defp counted?(name), do: String.valid?(name) and not String.starts_with?(name, @tmp_prefix)
 
   defp rm_full(full) do
     count = count_files(full)
