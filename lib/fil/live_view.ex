@@ -856,8 +856,9 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
 
     defp check_size(ref, _size, _max_file_size), do: {:ok, ref}
 
-    # LiveView refuses only sizes over `max_file_size`, so a crafted client can send a negative one, which
-    # `Fil.signed_upload/3` would raise on. It's the client's value, not a problem with the disk, so it isn't logged.
+    # LiveView refuses sizes over `max_file_size` and non-integers, but not negative ones, which a crafted client can
+    # send and `Fil.signed_upload/3` would raise on. It's the client's value, not a problem with the disk, so it isn't
+    # logged.
     defp sign_entry(_target, %UploadEntry{client_size: size}, socket, _opts) when size < 0,
       do: {:error, %{reason: :error}, socket}
 
