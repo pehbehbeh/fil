@@ -286,6 +286,18 @@ On S3, a stream without a size is uploaded in parts. A plugin that knows the new
 So offsets always count bytes of the content as the caller gets it. The options are in `op.options`: a plugin that
 keeps what a read returned, such as a cache, checks for `:offset` and `:length` there and keeps only whole files.
 
+A plugin that transforms the result changes what the scans of other plugins (`Fil.Op.scan_result/4`) see on a ranged
+read:
+
+  * a scan attached before the transforming plugin reads the whole file, not the part the caller gets. On
+    `Fil.stream/3`, its `done` doesn't run, because `Fil` stops reading once the part is cut
+  * a scan attached after it doesn't run on a ranged `Fil.stream/3`, because the whole file is read again past it, so
+    a scan that refuses content doesn't refuse it there. On a ranged `Fil.read/3`, it runs on the part, because
+    content in memory is scanned before the transform
+
+A scan that has to run on every read is attached before the transforming plugin and reads the whole file, or checks
+`op.options` for `:offset` and `:length`, as a cache does, to tell the reads it may miss.
+
 `Fil.stat/3` and `Fil.ls/3` describe the content the same way, as `Fil.read/3` and `Fil.stream/3` return it. `Fil.Plug`
 resolves a range against the size in the stat and sends it as the total in `content-range`, so a plugin that changes the
 size of reads sets `size` in the `:stat` result and in the stats of the `:ls` result to the size it delivers. A plugin
