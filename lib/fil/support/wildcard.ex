@@ -24,6 +24,15 @@ defmodule Fil.Support.Wildcard do
       iex> Fil.Support.Wildcard.compile!("reports/../q3.pdf")
       ** (ArgumentError) invalid pattern "reports/../q3.pdf": ".." segments aren't allowed
 
+      iex> Fil.Support.Wildcard.compile!("reports/[q")
+      ** (ArgumentError) invalid pattern "reports/[q": unclosed or empty [
+
+      iex> Fil.Support.Wildcard.compile!("{a")
+      ** (ArgumentError) invalid pattern "{a": unclosed {
+
+      iex> Fil.Support.Wildcard.compile!(<<"a", 0xFF, "*">>)
+      ** (ArgumentError) invalid pattern <<97, 255, 42>>: it isn't valid UTF-8
+
   """
   @spec compile!(String.t()) :: t()
   # Empty and `.` segments are left out, as `Path.wildcard/2` does, so a leading, trailing or repeated `/` changes
@@ -50,24 +59,22 @@ defmodule Fil.Support.Wildcard do
   defp segment!("**", _pattern), do: :globstar
 
   defp segment!(segment, pattern) do
-    with {:ok, source, true} <- parse(segment, [], false, nil),
-         {:ok, regex} <- regex(source) do
-      {:match, regex}
-    else
+    case parse(segment, [], false, nil) do
       {:ok, _source, false} -> {:literal, String.replace(segment, ~r/\\(.)/su, "\\1")}
+      {:ok, source, true} -> {:match, regex!(source, pattern)}
       {:error, message} -> invalid!(pattern, message)
     end
   end
 
   defp invalid!(pattern, message), do: raise(ArgumentError, "invalid pattern #{inspect(pattern)}: #{message}")
 
-  # A class with a reversed range (`[z-a]`) gets this far.
-  defp regex(source) do
+  # `parse/4` leaves ranges to PCRE, so a reversed one (`[z-a]`) fails here, as does a pattern too large for PCRE.
+  defp regex!(source, pattern) do
     source = IO.iodata_to_binary(["\\A", source, "\\z"])
 
     case Regex.compile(source, "u") do
-      {:ok, regex} -> {:ok, regex}
-      {:error, {reason, _position}} -> {:error, to_string(reason)}
+      {:ok, regex} -> regex
+      {:error, {reason, _position}} -> invalid!(pattern, to_string(reason))
     end
   end
 
