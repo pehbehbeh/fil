@@ -143,7 +143,7 @@ defmodule Fil.Support.WildcardTest do
   end
 
   test "an invalid pattern raises", %{disk: disk} do
-    for pattern <- ["", "/", "./", "a/..", "../*", "{a,b", "[ab", "a[]b", "{a/b}"] do
+    for pattern <- ["", "/", "./", "a/..", "../*", "{a,b", "[ab", "a[]b", "{a/b}", "[z-a]*", <<0xFF, "*">>] do
       assert_raise ArgumentError, ~r/invalid pattern/, fn -> Fil.wildcard(disk, pattern) end
     end
   end

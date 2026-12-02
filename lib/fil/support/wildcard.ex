@@ -50,15 +50,21 @@ defmodule Fil.Support.Wildcard do
   defp segment!(segment, pattern) do
     case parse(segment, [], false, nil) do
       {:ok, _source, false} -> {:literal, String.replace(segment, ~r/\\(.)/su, "\\1")}
-      {:ok, source, true} -> {:match, regex(source)}
+      {:ok, source, true} -> {:match, regex!(source, pattern)}
       {:error, message} -> raise ArgumentError, "invalid pattern #{inspect(pattern)}: #{message}"
     end
   end
 
-  defp regex(source) do
-    ["\\A", source, "\\z"]
-    |> IO.iodata_to_binary()
-    |> Regex.compile!("u")
+  defp regex!(source, pattern) do
+    compiled =
+      ["\\A", source, "\\z"]
+      |> IO.iodata_to_binary()
+      |> Regex.compile("u")
+
+    case compiled do
+      {:ok, regex} -> regex
+      {:error, {reason, _pos}} -> raise ArgumentError, "invalid pattern #{inspect(pattern)}: #{reason}"
+    end
   end
 
   # Builds the regex source of a segment, and whether it has a wildcard. `closing` is `?}` inside braces, where `,`
@@ -90,6 +96,10 @@ defmodule Fil.Support.Wildcard do
 
   defp parse(<<char::utf8, rest::binary>>, acc, wildcard?, closing) do
     parse(rest, [acc | Regex.escape(<<char::utf8>>)], wildcard?, closing)
+  end
+
+  defp parse(<<_byte, _rest::binary>>, _acc, _wildcard?, _closing) do
+    {:error, "not valid UTF-8"}
   end
 
   # A class keeps its ranges (`a-z`); everything else in it is literal.
