@@ -36,10 +36,13 @@ defmodule Fil.Adapter.Local do
     * A FIFO, a socket or a device file is missing, as for `Fil.stat/3`, because opening a FIFO would wait for a
       writer. The same goes for `Fil.stream/3` and the source of `Fil.cp/4`.
     * Ignores `verify_checksum: true`, because the filesystem stores no checksums.
+    * A file that can't seek to its end, such as one in `/proc`, returns an error for a range (`:einval`), because the
+      range needs the file's size. Without a range, it's read as usual.
 
   ### `Fil.stream/3`
 
-    * Opens the file once to check that it can be read.
+    * Opens the file once to check that it can be read, and to get its size. A file that can't seek to its end, such
+      as one in `/proc`, returns an error (`:einval`).
     * Each time the stream is read, reads the file in chunks of 64 KiB, from `offset:` on and up to `length:` bytes.
 
   ### `Fil.write/4`
@@ -260,13 +263,14 @@ defmodule Fil.Adapter.Local do
   end
 
   defp read_range(io, range) do
-    {:ok, size} = :file.position(io, :eof)
-    {start, count} = ByteRange.clamp(range, size)
+    with {:ok, size} <- :file.position(io, :eof) do
+      {start, count} = ByteRange.clamp(range, size)
 
-    case :file.pread(io, start, count) do
-      {:ok, content} -> {:ok, content}
-      :eof -> {:ok, ""}
-      {:error, reason} -> {:error, reason}
+      case :file.pread(io, start, count) do
+        {:ok, content} -> {:ok, content}
+        :eof -> {:ok, ""}
+        {:error, reason} -> {:error, reason}
+      end
     end
   after
     :file.close(io)
@@ -276,15 +280,21 @@ defmodule Fil.Adapter.Local do
   # file belongs to the process that opened it). A range starts the reads at its first byte and stops them at its last.
   defp stream_file(state, path, range) do
     with {:ok, full} <- full_path(state, path),
-         {:ok, io} <- open_read(full) do
-      {:ok, size} = :file.position(io, :eof)
-      :ok = :file.close(io)
+         {:ok, io} <- open_read(full),
+         {:ok, size} <- size_and_close(io) do
       # Without a range, the stream reads to the end, even of a file that grows meanwhile.
       {start, count} = if range, do: ByteRange.clamp(range, size), else: {0, nil}
 
       stream = Stream.resource(fn -> open_at!(full, start, count) end, &read_chunk/1, &close_read/1)
       {:ok, stream, %Stat{size: count || size}}
     end
+  end
+
+  # procfs files can't seek, so they have no size here (`:einval`).
+  defp size_and_close(io) do
+    :file.position(io, :eof)
+  after
+    :file.close(io)
   end
 
   defp open_read(full) do
@@ -307,8 +317,15 @@ defmodule Fil.Adapter.Local do
   # The state is the file and the number of bytes left to read, `nil` for all of it.
   defp open_at!(full, start, count) do
     io = open_read!(full)
-    {:ok, _position} = :file.position(io, start)
-    {io, count}
+
+    case :file.position(io, start) do
+      {:ok, _position} ->
+        {io, count}
+
+      {:error, reason} ->
+        :file.close(io)
+        raise to_struct(reason)
+    end
   end
 
   defp read_chunk({io, 0}), do: {:halt, {io, 0}}
