@@ -332,7 +332,8 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     `%{reason: :extension}`, `%{reason: :content_type}`, `%{reason: :too_large, max_size: max}` or
     `%{reason: :too_small, min_size: min}` in the same tuple. Any other error, such as a disk that can't sign URLs,
     gives `{:external_metadata_failure, %{reason: :error}}` and is logged with `Logger.error/1`. LiveView sends the
-    error to the browser too, so it holds no message, which would name the disk and the path.
+    error to the browser too, so it holds no message, which would name the disk and the path. A negative size, which
+    only a crafted client sends, gives `%{reason: :error}` as well, without signing anything or logging it.
 
     ## Options
 
@@ -343,14 +344,7 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     def external(target, opts \\ []) do
       opts = NimbleOptions.validate!(opts, @external_schema)
 
-      fn %UploadEntry{} = entry, %Socket{} = socket ->
-        conf = Map.fetch!(socket.assigns.uploads, entry.upload_config)
-
-        case sign(target, entry, Keyword.put_new(opts, :extensions, accepted_extensions(conf))) do
-          {:ok, meta} -> {:ok, meta, socket}
-          {:error, error} -> {:error, error_meta(error), socket}
-        end
-      end
+      fn %UploadEntry{} = entry, %Socket{} = socket -> sign_entry(target, entry, socket, opts) end
     end
 
     @doc """
@@ -861,6 +855,20 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     end
 
     defp check_size(ref, _size, _max_file_size), do: {:ok, ref}
+
+    # LiveView refuses only sizes over `max_file_size`, so a crafted client can send a negative one, which
+    # `Fil.signed_upload/3` would raise on. It's the client's value, not a problem with the disk, so it isn't logged.
+    defp sign_entry(_target, %UploadEntry{client_size: size}, socket, _opts) when size < 0,
+      do: {:error, %{reason: :error}, socket}
+
+    defp sign_entry(target, entry, socket, opts) do
+      conf = Map.fetch!(socket.assigns.uploads, entry.upload_config)
+
+      case sign(target, entry, Keyword.put_new(opts, :extensions, accepted_extensions(conf))) do
+        {:ok, meta} -> {:ok, meta, socket}
+        {:error, error} -> {:error, error_meta(error), socket}
+      end
+    end
 
     # Signs the upload URL for `external/2`, with the content type of the path, as a written file gets it. The browser
     # can't set `content-length`, and sends the size of the file it has, which LiveView checked against

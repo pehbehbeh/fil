@@ -367,6 +367,34 @@ defmodule Fil.LiveViewTest do
              |> render() =~ inspect([{:external_metadata_failure, %{reason: :extension}}])
     end
 
+    test "a negative size from the browser is an upload error, and nothing is signed", %{disk: disk} do
+      test = self()
+
+      watched =
+        Fil.attach(disk, :watch, fn op, next, _opts ->
+          send(test, {:op, op.name})
+          next.(op)
+        end)
+
+      view =
+        LiveViewHelper.mount_upload([accept: ~w(.png), external: Fil.LiveView.external(watched)], fn _socket ->
+          :unused
+        end)
+
+      # `file_input/4` checks the size against the content, so the crafted size goes in afterwards.
+      input = file_input(view, "#form", :avatar, [%{name: "a.png", content: "png"}])
+      crafted = %{input | entries: Enum.map(input.entries, &Map.put(&1, "size", -1))}
+
+      assert {:error, [[ref, %{reason: :error}]]} = render_upload(crafted, "a.png")
+
+      assert view
+             |> element("#errors-#{ref}")
+             |> render() =~ inspect([{:external_metadata_failure, %{reason: :error}}])
+
+      assert Process.alive?(view.pid)
+      refute_received {:op, :signed_upload}
+    end
+
     test "a file that wasn't uploaded is a Fil.NotFoundError, and the entry stays", %{disk: disk} do
       view =
         LiveViewHelper.mount_direct(disk, [accept: ~w(.png)], &Fil.LiveView.consume_uploaded_entries(&1, :avatar, disk))
