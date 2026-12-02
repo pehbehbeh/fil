@@ -495,6 +495,33 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "a")
     end
 
+    test "with more than 64 levels are left out", %{archives: archives} do
+      limit = String.duplicate("a/", 63) <> "f.txt"
+      deep = String.duplicate("b/", 64) <> "f.txt"
+      bytes = ZipHelper.build([%{name: limit, content: "limit"}, %{name: deep, content: "deep"}])
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == [limit]
+      assert {:ok, [top]} = Fil.ls(disk, ".")
+      assert top.path == "a"
+      assert {:ok, [_limit]} = Fil.wildcard(disk, "**/f.txt")
+      assert Fil.read(disk, limit) == {:ok, "limit"}
+      assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, deep)
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "b")
+    end
+
+    test "many deep entries don't keep a recursive listing busy", %{archives: archives} do
+      deep = String.duplicate("a/", 505) <> "f.txt"
+      entries = for i <- 1..250, do: %{name: "d#{i}/" <> deep, content: ""}
+      disk = zip_disk(archives, ZipHelper.build(entries))
+
+      {microseconds, listed} = :timer.tc(fn -> Fil.ls(disk, ".", recursive: true) end)
+
+      assert listed == {:ok, []}
+      assert microseconds < 1_000_000
+    end
+
     test "that aren't UTF-8 are read as Latin-1, with the UTF-8 flag or without", %{archives: archives} do
       bytes =
         ZipHelper.build([
