@@ -83,10 +83,12 @@ The Hex package is `fil`.
   Building functions (`Fil.disk/1`, `Fil.ref/2`, `Fil.tmp/0,1`) return the value itself and raise: `Fil.tmp/0,1`
   raises the mapped error struct when it can't create its directory, as `System.tmp_dir!/0` raises without one.
 - **Telemetry:** `Fil.Op.run/1` wraps every operation in an `[:fil, :op]` span (`Fil.Support.Telemetry`), so a new
-  operation emits events without code of its own. Each enumeration of a stream from `Fil.stream/3` is a
-  `[:fil, :stream]` span, emitted where `Fil.Support.Content.put_context/3` already wraps the stream. The event
-  reference is the `Fil.Telemetry` moduledoc and nowhere else. Metadata never holds content, results or options.
-  Adding a metadata key is fine, removing one breaks handlers. Events must never change what a call returns.
+  operation emits events without code of its own. An operation made of others (a copy across disks) or refused before
+  the plugins (a path outside the root) gets its span from `Fil.Op.span/3`, so nothing else calls the telemetry. Each
+  enumeration of a stream from `Fil.stream/3` is a `[:fil, :stream]` span, emitted where
+  `Fil.Support.Content.put_context/3` already wraps the stream. The event reference is the `Fil.Telemetry` moduledoc
+  and nowhere else. Metadata never holds content, results or options. Adding a metadata key is fine, removing one
+  breaks handlers. Events must never change what a call returns.
 - **Options:** every options list is validated with NimbleOptions. Schemas have `:doc` strings, and the docs are
   generated from them (`NimbleOptions.docs/1`). No ad-hoc validation with `Keyword.get`.
 - **Line length:** 120 columns everywhere, prose included: `@moduledoc`, `@doc`, option `doc:` strings and `#`
@@ -114,9 +116,9 @@ The Hex package is `fil`.
   not pinned for it; if a release drops it, presigning crashes), and XML is parsed with OTP's `:xmerl_sax_parser`. Req
   has no Azure signing, so `Fil.Adapter.AzureBlob.Signing` builds Shared Key signatures and service SAS tokens as pure
   functions. The cloud adapters share `Fil.Support.Download` for streamed downloads and `Fil.Support.ObjectStore` for
-  the rest object stores have in common (names and prefixes, listings, request errors, response values), so a new
-  cloud adapter starts from those. There's no HTTP client behaviour. Bodiless requests send `body: nil`, never `""`:
-  Req 0.8.0-rc.0 turns a GET with a body into a POST.
+  the rest object stores have in common (names and prefixes, listings, write routing by size, request headers, request
+  errors, response values), so a new cloud adapter starts from those. There's no HTTP client behaviour. Bodiless
+  requests send `body: nil`, never `""`: Req 0.8.0-rc.0 turns a GET with a body into a POST.
 
 ## Commands
 
@@ -156,7 +158,7 @@ commits on `main`, configured in `release-please-config.json` and `.release-plea
 
 - **Pull requests** are squashed (merge commits and rebase merging are off), with the title as the commit message and
   the description as its body. The title is a Conventional Commit (`feat(zip): read Zip64 archives`,
-  `fix: keep the content type on copy`), and the issue goes into the description (`Refs #73`), not the title. `feat`
+  `fix: keep the content type on copy`), and the issue goes into the description (`Closes #73`), not the title. `feat`
   and `fix` titles become changelog entries as they are, so write them for users. A breaking change gets a `!` after
   the type (`feat!: sign uploads with Fil.signed_upload/3`) and a `BREAKING CHANGE:` footer in the description that
   says what users have to change. Before 1.0, `feat` and breaking changes bump the minor version, everything else
@@ -173,9 +175,9 @@ commits on `main`, configured in `release-please-config.json` and `.release-plea
 - **Bad release:** `mix hex.retire fil 0.3.0 security --message "..."` warns users on `mix deps.get`. A version can't be
   replaced, so the fix is the next patch version.
 
-The sections up to 0.3.0 in `CHANGELOG.md` predate release-please and keep their Keep a Changelog format. The file is in
-the Hex package and a Guides tab on HexDocs, so each published version includes its changelog. The testing conventions
-are in `test/CLAUDE.md`.
+The sections up to 0.3.0 in `CHANGELOG.md` predate release-please and keep their Keep a Changelog categories. The file
+is in the Hex package and a Guides tab on HexDocs, so each published version includes its changelog. The testing
+conventions are in `test/CLAUDE.md`.
 
 ## Etiquette
 

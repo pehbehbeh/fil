@@ -22,6 +22,7 @@ defmodule Fil.Op do
 
   alias Fil.Disk
   alias Fil.Ref
+  alias Fil.Stat
   alias Fil.Support.ByteRange
   alias Fil.Support.Content
   alias Fil.Support.Sized
@@ -30,9 +31,16 @@ defmodule Fil.Op do
   # Tags a `Fil` error raised while a write's content is read, on its way to `run_chain/2`.
   @content_error {__MODULE__, :content_error}
 
+  # Marks a write whose content `update_content/2` replaced (see `found_size/2`).
+  @content_updated {__MODULE__, :content_updated}
+
   # The private key of a ranged read's result as the adapter returned it: the range of the file, not all of it. Holds
   # the function that reads the whole file (see `ranged_read/2`).
   @ranged {__MODULE__, :ranged}
+
+  # The operations that take the root as what it is, a directory. Every other one takes a file (see
+  # `check_not_root/3`), so a new operation is refused at the root unless it's listed here.
+  @directory_ops [:stat, :ls, :rm_rf]
 
   @enforce_keys [:disk, :name, :path]
   defstruct [:disk, :name, :path, :dest, :content, :result, streaming: false, options: [], private: %{}]
@@ -166,7 +174,9 @@ defmodule Fil.Op do
         if Content.iodata?(content), do: transform_iodata(content, funs), else: transform_stream(content, funs)
       end)
 
-    drop_size(%{op | content: content})
+    %{op | content: content}
+    |> drop_size()
+    |> put_private(@content_updated, true)
   end
 
   def update_content(%__MODULE__{} = op, funs) do
@@ -181,7 +191,9 @@ defmodule Fil.Op do
   the transforms run when the caller reads it. With only `iodata:`, the stream is collected then too.
 
   On a read with `offset:` or `length:`, the adapter reads only that part of the file, but a transform gets the whole
-  file (it's read again) and `Fil` cuts the part from what the plugins return. See [Ranges](plugins.md#ranges).
+  file (it's read again) and `Fil` cuts the part from what the plugins return. So the `scan_result/4` of a plugin
+  attached before this one reads the file from its start too, and one attached after it doesn't run on a ranged
+  `Fil.stream/3`, because the file is read again past it. See [Ranges](plugins.md#ranges).
 
   A transform that raises one of `Fil`'s errors, such as `Fil.ChecksumMismatchError` for content that fails a check,
   turns a read that returns a binary into that error. On a stream, the error is raised when the caller reads it, with
@@ -293,7 +305,10 @@ defmodule Fil.Op do
   from `fun` or `done`, such as `Fil.InvalidContentError`, turns the read into that error. The result of
   `Fil.stream/3` is read when the caller reads it, and the error is raised to the caller then, with the operation, the
   path and the disk filled in. `done` runs only when the caller reads to the end: `Enum.take/2` stops before it. On a
-  read with `offset:` or `length:`, the scan reads the part the caller gets, not the whole file.
+  read with `offset:` or `length:`, the scan reads the part the caller gets, not the whole file, unless another plugin
+  transforms the result with `update_result/2`. A scan attached before that plugin reads the file from its start, and
+  on `Fil.stream/3` its `done` doesn't run. A scan attached after it doesn't run on a ranged `Fil.stream/3`, and on a
+  ranged `Fil.read/3` it reads the part. See [Ranges](plugins.md#ranges).
   """
   @spec scan_result(t(), acc, (binary(), acc -> acc), (acc -> term())) :: t() when acc: term()
   def scan_result(op, acc, fun, done \\ &scanned/1)
@@ -458,6 +473,29 @@ defmodule Fil.Op do
   @spec run(t(), non_neg_integer() | nil) :: {:ok, term()} | {:error, Exception.t()}
   def run(%__MODULE__{} = caller, size \\ nil), do: Telemetry.span(caller, [size: size], &run_plugins/2)
 
+  @doc false
+  # For an operation made of others (a copy across disks, whose read, write and delete run their own plugins) or one
+  # refused before the plugins. An error reports the call the caller made, not the step that failed.
+  @spec span(t(), map(), (-> {:ok, term()} | {:error, Exception.t()})) :: {:ok, term()} | {:error, Exception.t()}
+  def span(%__MODULE__{name: name} = op, metadata \\ %{}, fun) do
+    Telemetry.span(op, [metadata: metadata], fn _op, _metadata ->
+      case fun.() do
+        {:error, %{op: _} = error} -> {:error, %{error | op: name}}
+        result -> result
+      end
+    end)
+  end
+
+  @doc false
+  # A path that leaves the disk root never reaches the plugins, but it's still an operation that failed, as `caller`.
+  @spec resolve(Ref.t(), t(), map()) :: {:ok, Ref.t()} | {:error, Exception.t()}
+  def resolve(%Ref{} = ref, %__MODULE__{} = caller, metadata \\ %{}) do
+    case Ref.normalize(ref) do
+      {:ok, ref} -> {:ok, ref}
+      {:error, error} -> span(caller, metadata, fn -> {:error, error} end)
+    end
+  end
+
   defp run_plugins(%__MODULE__{disk: %Disk{plugins: plugins}} = caller, telemetry) do
     chain =
       plugins
@@ -551,7 +589,8 @@ defmodule Fil.Op do
   # The end of the chain. The paths are normalized again, so a plugin that rewrites one can't escape the disk root.
   defp adapter(%__MODULE__{} = op, caller) do
     with {:ok, path} <- Fil.Support.Path.normalize(op.path),
-         {:ok, dest} <- normalize_dest(op.dest) do
+         {:ok, dest} <- normalize_dest(op.dest),
+         :ok <- check_not_root(op.name, path, dest) do
       op = found_size(%{op | path: path, dest: dest}, caller)
 
       result =
@@ -561,16 +600,28 @@ defmodule Fil.Op do
 
       ranged_read(%{op | result: result}, caller)
     else
-      {:error, :ebadpath} -> %{op | result: {:error, put_context(%Fil.InvalidPathError{reason: :ebadpath}, caller)}}
+      {:error, :ebadpath} ->
+        %{op | result: {:error, put_context(%Fil.InvalidPathError{reason: :ebadpath}, caller)}}
+
+      {:error, :eisdir} ->
+        %{op | result: {:error, put_context(%Fil.InvalidPathError{reason: :eisdir, path: "."}, caller)}}
     end
   end
+
+  # The root is a directory on every disk. On an object store its name is the bucket's or the prefix's own, so a delete
+  # of it would be a DeleteBucket, a copy onto it a CreateBucket, and a read or a signed URL the bucket's listing.
+  defp check_not_root(name, _path, _dest) when name in @directory_ops, do: :ok
+  defp check_not_root(_name, path, dest), do: if("." in [path, dest], do: {:error, :eisdir}, else: :ok)
 
   # `Fil.write/4` found the size of the caller's stream (a `Fil.Support.Sized`) and checks the stream against it
   # itself. A plugin that replaced the stream and left that size as it was doesn't know the size of its own stream, so
   # the adapter gets none, instead of a check against a size nobody declared. A scan (`scan_content/4`) keeps the
-  # bytes, and the stream stays a `Fil.Support.Sized`.
+  # bytes, and the stream stays a `Fil.Support.Sized`. After `update_content/2`, which drops the size itself, a `:size`
+  # is a declared one, also when it equals the found size.
+  defp found_size(%__MODULE__{name: :write, private: %{@content_updated => true}} = op, _caller), do: op
+
   defp found_size(%__MODULE__{name: :write, content: content} = op, %__MODULE__{content: %Sized{size: size}})
-       when not is_struct(content, Sized) do
+       when is_integer(size) and not is_struct(content, Sized) do
     if op.options[:size] == size, do: drop_size(op), else: op
   end
 
@@ -600,7 +651,8 @@ defmodule Fil.Op do
 
   defp call_adapter(%__MODULE__{disk: %Disk{adapter: {module, state}}} = op), do: call_adapter(op, module, state)
 
-  # A stream reaches the adapter as non-empty binaries, checked against its `:size`, if it has one.
+  # A stream reaches the adapter as non-empty binaries, checked against its `:size`, if it has one, or as `""` when its
+  # `:size` is 0.
   defp call_adapter(%__MODULE__{name: :write, content: content} = op, module, state) do
     module.write(state, op.path, adapter_content(content, op.options[:size]), op.options)
   end
@@ -610,7 +662,20 @@ defmodule Fil.Op do
     if Code.ensure_loaded?(module) and function_exported?(module, :stream, 3) do
       module.stream(state, op.path, op.options)
     else
-      with {:ok, content} <- module.read(state, op.path, op.options), do: {:ok, [content], byte_size(content)}
+      with {:ok, content} <- module.read(state, op.path, op.options),
+           do: {:ok, [content], %Stat{size: byte_size(content)}}
+    end
+  end
+
+  # A copy or a move onto its own path leaves the file where it is (see `Fil.cp/2`), so adapters only ever get two
+  # different paths. A read-only disk refuses it like any other copy or move.
+  defp call_adapter(%__MODULE__{name: name, path: path, dest: path} = op, module, state) when name in [:cp, :rename] do
+    if Disk.read_only?(op.disk) do
+      {:error, %Fil.AccessDeniedError{reason: :read_only}}
+    else
+      state
+      |> module.stat(path, [])
+      |> onto_itself(op.options[:if_exists])
     end
   end
 
@@ -630,13 +695,31 @@ defmodule Fil.Op do
   # read, stat, ls, rm and rm_rf all take (state, path, opts).
   defp call_adapter(%__MODULE__{name: name} = op, module, state), do: apply(module, name, [state, op.path, op.options])
 
+  defp onto_itself({:ok, %Stat{type: :regular}}, :error), do: {:error, %Fil.AlreadyExistsError{reason: :eexist}}
+  defp onto_itself({:ok, %Stat{type: :regular}}, _if_exists), do: :ok
+  defp onto_itself({:ok, %Stat{}}, _if_exists), do: {:error, %Fil.NotFoundError{reason: :eisdir}}
+  defp onto_itself(error, _if_exists), do: error
+
   defp adapter_content(content, size) do
-    if Content.iodata?(content) do
-      content
-    else
-      content
-      |> Content.sized(size)
-      |> read_content()
+    cond do
+      Content.iodata?(content) ->
+        content
+
+      # `Content.sized/2` holds back the last chunk until the scans have ended, and an empty stream has none. A request
+      # with `content-length: 0` is complete once its headers are sent, so the storage would store it before a scan
+      # refuses it. The stream is read to its end here instead.
+      size == 0 ->
+        content
+        |> Content.sized(0)
+        |> read_content()
+        |> Stream.run()
+
+        ""
+
+      true ->
+        content
+        |> Content.sized(size)
+        |> read_content()
     end
   end
 
@@ -647,18 +730,26 @@ defmodule Fil.Op do
 
   defp to_result(:ok, op, _caller), do: {:ok, %Ref{disk: op.disk, path: op.path}}
 
+  # Names that other tools stored, such as one with a newline, can be paths `Fil` refuses. A ref to one would fail on
+  # every use, so the listing leaves it out. A name that normalizes to another path (`dir//x`, `/lead`) is left out too,
+  # because a ref to it would act on the other key.
   defp to_result({:ok, listed}, %__MODULE__{name: :ls, disk: disk}, _caller) when is_list(listed) do
-    {:ok, Enum.map(listed, fn {path, stat} -> %Ref{disk: disk, path: path, stat: stat} end)}
+    refs = for {path, stat} <- listed, normalized_path?(path), do: %Ref{disk: disk, path: path, stat: stat}
+    {:ok, refs}
   end
 
-  # Errors raised while the caller reads the stream get the same context as returned ones. A size the adapter found
-  # stays with its stream (`Fil.Support.Sized`).
-  defp to_result({:ok, stream, size}, %__MODULE__{name: :read, streaming: true} = op, caller) when is_integer(size) do
-    to_result({:ok, %Sized{stream: stream, size: size}}, op, caller)
-  end
-
-  defp to_result({:ok, stream, nil}, %__MODULE__{name: :read, streaming: true} = op, caller) do
+  # Errors raised while the caller reads the stream get the same context as returned ones. The size and the content
+  # type the adapter found stay with its stream (`Fil.Support.Sized`).
+  defp to_result(
+         {:ok, stream, %Stat{size: nil, content_type: nil}},
+         %__MODULE__{name: :read, streaming: true} = op,
+         caller
+       ) do
     to_result({:ok, stream}, op, caller)
+  end
+
+  defp to_result({:ok, stream, %Stat{} = stat}, %__MODULE__{name: :read, streaming: true} = op, caller) do
+    to_result({:ok, %Sized{stream: stream, size: stat.size, content_type: stat.content_type}}, op, caller)
   end
 
   defp to_result({:ok, stream}, %__MODULE__{name: :read, streaming: true}, caller) do
@@ -681,6 +772,8 @@ defmodule Fil.Op do
           "#{inspect(Disk.adapter(op.disk))}.#{op.name} must return :ok, {:ok, value} or {:error, exception}, " <>
             "got: #{inspect(other)}"
   end
+
+  defp normalized_path?(path), do: Fil.Support.Path.normalize(path) == {:ok, path}
 
   defp put_context(error, %__MODULE__{disk: disk, name: name, path: path}) do
     Fil.Support.Error.put_context(error, op: name, path: path, disk: disk)

@@ -62,6 +62,16 @@ defmodule Fil.Adapter.S3 do
               [Uploads in parts](#module-uploads-in-parts).
               """
             ],
+            stream_idle_timeout: [
+              type: {:or, [:pos_integer, {:in, [:infinity]}]},
+              default: 60_000,
+              doc: """
+              How long in milliseconds a download from `Fil.stream/3` waits for the reader to ask for the next chunk,
+              or `:infinity`. A reader that waits longer, such as a slow client behind `Fil.Plug`, ends the download,
+              which frees its connection, and its next read raises `Fil.UnavailableError` with `reason: :idle_timeout`.
+              The deadline is between two chunks, so a download that keeps being read is never cut off.
+              """
+            ],
             req_options: [
               type: :keyword_list,
               default: [],
@@ -124,6 +134,8 @@ defmodule Fil.Adapter.S3 do
 
     * Uses HeadObject first, then GetObject each time the stream is read.
     * The download runs in a process of its own and goes only as fast as the stream is read.
+    * A reader that doesn't ask for the next chunk within `:stream_idle_timeout` ends the download, and its next read
+      raises `Fil.UnavailableError` with `reason: :idle_timeout`.
     * `offset:` and `length:` are clamped to the size from the HeadObject and sent as a `Range` header. An empty range
       downloads nothing.
     * `verify_checksum: true` computes the checksum while streaming.
@@ -159,9 +171,12 @@ defmodule Fil.Adapter.S3 do
 
   ### `Fil.ls/3`
 
-    * Uses ListObjectsV2, with `delimiter=/` unless recursive, and fetches every page.
+    * Uses ListObjectsV2, with `delimiter=/` unless recursive, and fetches every page. It asks for `encoding-type=url`,
+      so a key with a control character that another tool wrote doesn't break the listing (`Fil` leaves it out).
     * A recursive listing finds the directories in the keys, so an empty directory shows up only as a directory marker
       (an empty object whose key ends in `/`, as consoles create for a new folder), which is listed as the directory.
+    * A name that's a file and a directory at once (the keys `x` and `x/y`, written by another tool) is listed twice,
+      once per type.
 
   ### `Fil.cp/4`
 
@@ -169,20 +184,21 @@ defmodule Fil.Adapter.S3 do
     * With `if_exists: :error`, sends `If-None-Match: *`. AWS checks it on copies since October 2025, and RustFS 1.0.0
       does too.
     * Copying a directory returns a `Fil.NotFoundError`.
-    * A copy onto itself uses HeadObject instead, because S3 refuses to copy an object onto itself.
+    * A file over 5 GiB, the largest CopyObject, is copied in parts. See [Copies over 5 GiB](#module-copies-over-5-gib).
     * A copy of a file uploaded in parts gets a new checksum of the whole file, and doesn't keep the one of the parts.
+      That holds up to 5 GiB, see [Copies over 5 GiB](#module-copies-over-5-gib) for larger ones.
 
   ### `Fil.rename/4`
 
-    * Uses CopyObject, then DeleteObject.
+    * Uses CopyObject (in parts over 5 GiB, as `Fil.cp/4` does), then DeleteObject.
     * A copy that fails (with `if_exists: :error` too) fails before the source is deleted.
-    * A move onto itself uses HeadObject only, like the copy.
     * The DeleteObject removes whatever is at the source by then, so a write that replaces the source between the two
       requests is lost.
 
   ### `Fil.rm_rf/3`
 
-    * Uses ListObjectsV2, then one DeleteObject per key.
+    * Uses HeadObject, to find a file named `path`, then ListObjectsV2 under `path/` and one DeleteObject per key, page
+      by page.
 
   ### `Fil.url/3`
 
@@ -257,6 +273,61 @@ defmodule Fil.Adapter.S3 do
   and those of AWS's tools do. Other objects, and objects on a server that ignores `partNumber` (RustFS 1.0.0 does),
   are read without a check. Use `:crc32` for large streams if you need the checksum of the file later.
 
+  ### Copies over 5 GiB
+
+  A CopyObject copies at most 5 GiB. AWS refuses a larger one with `400 InvalidRequest`, and other servers may answer
+  `EntityTooLarge` or another `400`. After such an answer, `Fil.cp/4` and `Fil.rename/4` send a HeadObject to the
+  source, and copy a source over 5 GiB in parts instead. The size from the HeadObject decides, not the error code, and a
+  copy up to 5 GiB still costs one request:
+
+    * CreateMultipartUpload, with the content type, the `x-amz-meta-*` metadata, `cache-control`,
+      `content-disposition` and `content-encoding` from the HeadObject, as a CopyObject keeps them. Tags aren't copied
+    * UploadPartCopy for each byte range (`x-amz-copy-source-range`), in parts of 512 MiB, or larger ones to stay within
+      10,000 parts. `:part_size` doesn't apply, because a copied part never passes through `Fil`. Each part sends the
+      ETag from the HeadObject in `x-amz-copy-source-if-match`, so a source that changes during the copy fails it with
+      `Fil.ConflictError`, `reason: :source_changed`. A part that fails with `Fil.UnavailableError` is sent once more,
+      as in an upload in parts
+    * CompleteMultipartUpload, with `If-None-Match: *` for `if_exists: :error`, so a copy that finds the destination
+      fails only after the parts are copied
+
+  A failed copy aborts the upload, as a failed upload in parts does. The copy's ETag ends in `-` and the number of
+  parts, and the copy doesn't keep the checksum of the source. A source without an ETag isn't copied in parts, and the
+  copy returns the error of the CopyObject.
+
+  ### Files a browser runs
+
+  S3 sends a file with the content type it was stored with and without a `content-disposition` (unless the file was
+  uploaded outside `Fil` with one), so the browser shows it inline. An HTML, SVG, XML or JavaScript file opened from
+  `Fil.url/3` or `Fil.signed_url/3` then runs its scripts, without the attachment or the sandbox that `Fil.Plug` gives
+  these types (see [Security](Fil.Plug.html#module-security)). An upload through `Fil.Plug`, or through
+  `Fil.signed_upload/3` without `content_type:`, stores the type the client sends. `Fil.LiveView` stores the type of the
+  path's extension, and checks no extension with a wildcard-only `accept:`. So unless uploads are restricted, any file
+  can end up stored as one of these types.
+
+  The scripts run on the origin of the bucket, not on your application's, unless `:public_endpoint` (or a custom domain
+  in front of the storage) puts it on your application's domain. On a subdomain of it, they also get the cookies the
+  domain shares. A disposition covers only the URL it's signed into, and `Fil.url/3` takes none. For files you don't
+  trust:
+
+    * sign their URLs with `disposition: :attachment` (`response-content-disposition`), or give every signed URL of the
+      disk that default with `signed_url: [disposition: :attachment]` in `Fil.disk/1`, which turns images and PDFs into
+      downloads too
+    * allow only types and extensions that browsers don't run, with `:content_types` and `:extensions` of
+      `Fil.Plugin.Validation` (see [Upload URLs](Fil.Plugin.Validation.html#module-upload-urls) for direct uploads)
+    * give `:public_endpoint` a domain of its own, not your application's or a subdomain of it
+
+  ### Creating the bucket
+
+  `create_bucket/2` creates the disk's bucket with CreateBucket, in the disk's `:region`, for a seed or a test setup
+  against a local S3 such as RustFS. It isn't a `Fil` operation, so plugins don't see it and it emits no telemetry, and
+  its errors carry only `:reason`. In production, buckets usually come from infrastructure tools such as Terraform.
+
+  `public_read: true` sends a bucket policy (PutBucketPolicy) right after the bucket was created, because RustFS 1.0.7
+  accepts canned ACLs such as `x-amz-acl: public-read` and ignores them. On AWS, Block Public Access refuses public
+  policies on new buckets, so the policy fails with `Fil.AccessDeniedError` and the bucket stays, private. `Fil` doesn't
+  turn Block Public Access off. AWS answers a second CreateBucket for your own bucket in us-east-1 with a `200`, so
+  there the policy is sent again.
+
   ## Errors
 
   `:reason` is the error code from the response body (`"NoSuchKey"`), or `{:http_status, status}` when there's none.
@@ -266,7 +337,7 @@ defmodule Fil.Adapter.S3 do
   | S3 response | `Fil` error |
   | --- | --- |
   | `NoSuchKey`, or `404` | `Fil.NotFoundError` |
-  | `NoSuchBucket` | `Fil.ConfigurationError` |
+  | `NoSuchBucket`, `InvalidBucketName` | `Fil.ConfigurationError` |
   | a `400` for a copy whose source doesn't exist (checked with HeadObject) | `Fil.NotFoundError` |
   | `AccessDenied`, or `403` | `Fil.AccessDeniedError` |
   | `KeyTooLongError` | `Fil.InvalidPathError` |
@@ -274,18 +345,27 @@ defmodule Fil.Adapter.S3 do
   | a `size:` over 5 TiB | `Fil.InvalidContentError`, `reason: "EntityTooLarge"` |
   | a stream without a size that needs more than 10,000 parts | `Fil.InvalidContentError`, `reason: :too_many_parts` |
   | `PreconditionFailed`, `ConditionalRequestConflict` | `Fil.AlreadyExistsError` |
-  | an exclusive copy or move onto itself | `Fil.AlreadyExistsError`, `reason: :eexist` |
+  | `BucketAlreadyExists`: the name belongs to another AWS account | `Fil.AlreadyExistsError` |
   | `412`, or a `409` without a code | `Fil.AlreadyExistsError` |
   | `NoSuchUpload`: an upload in parts was aborted from outside, by a lifecycle rule, say | `Fil.ConflictError` |
+  | a source that changed during a copy over 5 GiB | `Fil.ConflictError`, `reason: :source_changed` |
   | `BadDigest` | `Fil.ChecksumMismatchError` |
   | a body that doesn't match its stored checksum | `Fil.ChecksumMismatchError`, `reason: :checksum_mismatch` |
   | a signed URL or upload on a disk without credentials | `Fil.UnsupportedError`, `reason: :missing_credentials` |
-  | `301`, or a `400` that gives another region | `Fil.ConfigurationError`, `reason: {:wrong_region, region}` |
+  | `301` | `Fil.ConfigurationError`, `reason: {:wrong_region, region}` |
+  | `AuthorizationHeaderMalformed`, `IllegalLocationConstraintException` | `Fil.ConfigurationError`, the same reason |
+  | a `400` without a code (the answer to a HEAD) | `Fil.ConfigurationError`, the same reason |
   | `SlowDown`, `OperationAborted`, `InternalError`, `ServiceUnavailable` | `Fil.UnavailableError` |
   | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing or upload ID | `Fil.UnavailableError` |
-  | an uploaded part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
+  | no free connection in the pool within Req's `:pool_timeout` | `Fil.UnavailableError`, `reason: :pool_timeout` |
+  | a stream from `Fil.stream/3` not read for `:stream_idle_timeout` | `Fil.UnavailableError`, `reason: :idle_timeout` |
+  | an uploaded or copied part without an ETag | `Fil.UnknownError`, `reason: :missing_etag` |
   | anything else, such as an unmapped code inside the `200` of a CopyObject or a completion | `Fil.UnknownError` |
+
+  `region` comes from the `x-amz-bucket-region` header, or else from the `<Region>` of the error body. These responses
+  are a wrong region only when `region` differs from the disk's `:region`. Otherwise, and with another code, they map
+  like any other response.
   """
 
   @behaviour Fil.Adapter
@@ -295,7 +375,6 @@ defmodule Fil.Adapter.S3 do
   alias Fil.Adapter.S3.MultipartUpload
   alias Fil.Stat
   alias Fil.Support.ByteRange
-  alias Fil.Support.Content
   alias Fil.Support.Download
   alias Fil.Support.ObjectStore
   alias Fil.Support.Timestamps
@@ -321,12 +400,110 @@ defmodule Fil.Adapter.S3 do
     :secret_access_key,
     :session_token,
     :part_size,
+    :stream_idle_timeout,
     :req_options,
     max_parts: @max_parts,
     retry_delay: @retry_delay
   ]
 
   @type t :: %__MODULE__{}
+
+  @create_bucket_schema NimbleOptions.new!(
+                          public_read: [
+                            type: :boolean,
+                            default: false,
+                            doc: """
+                            Lets anyone read every object in the bucket without a signature, with a bucket policy that
+                            allows anonymous `s3:GetObject` on the whole bucket, whatever the disk's `:root`. Listing
+                            and writing stay signed.
+                            """
+                          ]
+                        )
+
+  @doc """
+  Creates the bucket of `disk`, with its endpoint, region, credentials and `:req_options`.
+
+  Returns `{:ok, disk}`, also when you already own the bucket, so a seed or a test setup can run again. The options
+  apply only to a new bucket: an existing one is left as it is, except on AWS in us-east-1. See
+  [Creating the bucket](#module-creating-the-bucket).
+
+      disk =
+        Fil.disk(
+          adapter: Fil.Adapter.S3,
+          bucket: "uploads",
+          endpoint: "http://127.0.0.1:9000",
+          access_key_id: System.fetch_env!("S3_ACCESS_KEY_ID"),
+          secret_access_key: System.fetch_env!("S3_SECRET_ACCESS_KEY")
+        )
+
+      {:ok, disk} = Fil.Adapter.S3.create_bucket(disk, public_read: true)
+
+  ## Options
+
+  #{NimbleOptions.docs(@create_bucket_schema)}
+  """
+  @spec create_bucket(Fil.Disk.t(), keyword()) :: {:ok, Fil.Disk.t()} | {:error, Fil.error()}
+  def create_bucket(disk, opts \\ []) do
+    state = state!(disk)
+    opts = NimbleOptions.validate!(opts, @create_bucket_schema)
+
+    case Client.request(state, :put, "", body: location(state.region)) do
+      {:ok, %{status: 200}} -> put_public_read(state, disk, opts[:public_read])
+      {:ok, response} -> existing(disk, Client.error(response))
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Like `create_bucket/2`, but returns the disk and raises the error, so it can be piped:
+
+      disk = Fil.disk(...) |> Fil.Adapter.S3.create_bucket!()
+
+  """
+  @spec create_bucket!(Fil.Disk.t(), keyword()) :: Fil.Disk.t()
+  def create_bucket!(disk, opts \\ []) do
+    case create_bucket(disk, opts) do
+      {:ok, disk} -> disk
+      {:error, error} -> raise error
+    end
+  end
+
+  defp state!(%Fil.Disk{adapter: {__MODULE__, state}}), do: state
+  defp state!(disk), do: raise(ArgumentError, "expected a disk with #{inspect(__MODULE__)}, got: #{inspect(disk)}")
+
+  # us-east-1 is the default location, and AWS refuses it as a `LocationConstraint`.
+  defp location("us-east-1"), do: nil
+
+  defp location(region) do
+    ~s(<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">) <>
+      "<LocationConstraint>#{region}</LocationConstraint></CreateBucketConfiguration>"
+  end
+
+  defp put_public_read(_state, disk, false), do: {:ok, disk}
+
+  defp put_public_read(state, disk, true) do
+    policy =
+      JSON.encode!(%{
+        "Version" => "2012-10-17",
+        "Statement" => [
+          %{
+            "Effect" => "Allow",
+            "Principal" => "*",
+            "Action" => ["s3:GetObject"],
+            "Resource" => ["arn:aws:s3:::#{state.bucket}/*"]
+          }
+        ]
+      })
+
+    case Client.request(state, :put, "", params: [{"policy", ""}], body: policy) do
+      {:ok, %{status: status}} when status in 200..299 -> {:ok, disk}
+      {:ok, response} -> {:error, Client.error(response)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp existing(disk, %{reason: "BucketAlreadyOwnedByYou"}), do: {:ok, disk}
+  defp existing(_disk, error), do: {:error, error}
 
   @impl Fil.Adapter
   def init(opts) do
@@ -346,6 +523,7 @@ defmodule Fil.Adapter.S3 do
          secret_access_key: opts[:secret_access_key],
          session_token: opts[:session_token],
          part_size: opts[:part_size],
+         stream_idle_timeout: opts[:stream_idle_timeout],
          req_options: opts[:req_options]
        }}
     end
@@ -354,6 +532,9 @@ defmodule Fil.Adapter.S3 do
   # Credentials, `:public_endpoint`, `:path_style` and the rest only change how the storage is reached.
   @impl Fil.Adapter
   def address(state), do: {state.endpoint, state.region, state.bucket, state.prefix}
+
+  @impl Fil.Adapter
+  def location(state, path), do: {state.endpoint, state.region, state.bucket, ObjectStore.key(state, path)}
 
   @impl Fil.Adapter
   def read(state, path, opts) do
@@ -378,7 +559,9 @@ defmodule Fil.Adapter.S3 do
   # S3 answers a range that starts at or after the end, and any range of an empty object, with `416 InvalidRange`: the
   # range is empty then. A server that ignores the header sends the whole object, which is cut here.
   defp read_range(state, path, range) do
-    case Client.request(state, :get, ObjectStore.key(state, path), headers: [range_header(range)]) do
+    headers = [ObjectStore.range_header("range", range)]
+
+    case Client.request(state, :get, ObjectStore.key(state, path), headers: headers) do
       {:ok, %{status: 206, body: body}} -> {:ok, body}
       {:ok, %{status: 200, body: body}} -> {:ok, ByteRange.slice(body, range)}
       {:ok, %{status: 416}} -> {:ok, ""}
@@ -387,14 +570,11 @@ defmodule Fil.Adapter.S3 do
     end
   end
 
-  defp range_header({offset, nil}), do: {"range", "bytes=#{offset}-"}
-  defp range_header({offset, length}), do: {"range", "bytes=#{offset}-#{offset + length - 1}"}
-
   @impl Fil.Adapter
   def write(state, path, content, opts) do
     key = ObjectStore.key(state, path)
 
-    case route(content, opts) do
+    case ObjectStore.route(content, opts, @max_put, @max_object) do
       :put ->
         put_object(state, key, content, opts)
 
@@ -415,34 +595,13 @@ defmodule Fil.Adapter.S3 do
   defp single({:single, content}, state, key, opts), do: put_object(state, key, content, opts)
   defp single(result, _state, _key, _opts), do: result
 
-  # Content in memory is one PutObject, up to S3's limit of 5 GiB for one. So is a stream of known size without a
-  # checksum, sent as it's read. Anything else is uploaded in parts (see `Fil.Adapter.S3.MultipartUpload`).
-  defp route(content, opts) do
-    if Content.iodata?(content) do
-      content
-      |> IO.iodata_length()
-      |> route_iodata(content)
-    else
-      route_stream(content, opts[:size], opts[:checksum])
-    end
-  end
-
-  defp route_iodata(size, _content) when size > @max_object, do: :too_large
-  defp route_iodata(size, content) when size > @max_put, do: {:parts, [IO.iodata_to_binary(content)], size}
-  defp route_iodata(_size, _content), do: :put
-
-  # A size over S3's limit is refused before the stream is read.
-  defp route_stream(_stream, size, _checksum) when is_integer(size) and size > @max_object, do: :too_large
-  defp route_stream(_stream, size, nil) when is_integer(size) and size <= @max_put, do: :put_stream
-  defp route_stream(stream, size, _checksum), do: {:parts, stream, size}
-
   # One PutObject with content in memory, signed with its SHA-256.
   defp put_object(state, key, content, opts) do
     checksum = Checksums.headers(opts, content)
 
     headers =
-      opts
-      |> Client.content_type_header()
+      "content-type"
+      |> ObjectStore.content_type_header(opts)
       |> ObjectStore.put_if_exists(opts)
       |> Kernel.++(checksum)
 
@@ -453,8 +612,8 @@ defmodule Fil.Adapter.S3 do
   # `UNSIGNED-PAYLOAD` (Req does that for a streamed body).
   defp put_stream(state, key, content, opts) do
     headers =
-      opts
-      |> Client.content_type_header()
+      "content-type"
+      |> ObjectStore.content_type_header(opts)
       |> ObjectStore.put_if_exists(opts)
       |> Kernel.++([{"content-length", Integer.to_string(opts[:size])}])
 
@@ -478,31 +637,40 @@ defmodule Fil.Adapter.S3 do
     headers = if verify?, do: [Checksums.mode_header()], else: []
 
     case Client.request(state, :head, ObjectStore.key(state, path), headers: headers) do
-      {:ok, %{status: 200} = response} -> download(state, ObjectStore.key(state, path), response, verify?, opts)
-      {:ok, %{status: 404}} -> with {:ok, content} <- read(state, path, opts), do: {:ok, [content], byte_size(content)}
-      {:ok, response} -> {:error, Client.error(response)}
-      {:error, reason} -> {:error, reason}
+      {:ok, %{status: 200} = response} ->
+        download(state, ObjectStore.key(state, path), response, verify?, opts)
+
+      {:ok, %{status: 404}} ->
+        with {:ok, content} <- read(state, path, opts), do: {:ok, [content], %Stat{size: byte_size(content)}}
+
+      {:ok, response} ->
+        {:error, Client.error(response)}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
   defp download(state, key, response, verify?, opts) do
     check = if verify?, do: Checksums.download_check(state, key, response), else: {:ok, nil}
-    size = ObjectStore.content_length(response)
+    stat = ObjectStore.file_stat(response.headers, nil)
     range = ByteRange.from_options(opts)
 
     with {:ok, check} <- check,
-         {range, size} <- Download.range(size, range) do
+         {range, size} <- Download.range(stat.size, range) do
       get = &get_into(state, key, check, range, &1)
       # The label shows in `:observer` and crash reports. The key names the file, and nothing else goes in.
-      {:ok, Download.stream({__MODULE__, :stream, key}, get, check, &Checksums.verify_download!/2), size}
+      label = {__MODULE__, :stream, key}
+      stream = Download.stream(label, get, check, &Checksums.verify_download!/2, state.stream_idle_timeout)
+      {:ok, stream, %{stat | size: size}}
     else
-      :empty -> {:ok, [], 0}
+      :empty -> {:ok, [], %{stat | size: 0}}
       {:error, error} -> {:error, error}
     end
   end
 
   defp get_into(state, key, check, range, relay) do
-    range_headers = if range, do: [range_header(range)], else: []
+    range_headers = if range, do: [ObjectStore.range_header("range", range)], else: []
     headers = if check, do: [Checksums.mode_header() | range_headers], else: range_headers
 
     case Client.request(state, :get, key, headers: headers, into: Download.into(relay, range)) do
@@ -559,47 +727,22 @@ defmodule Fil.Adapter.S3 do
     end
   end
 
-  defp object_stat(headers, algorithm) do
-    %Stat{
-      size:
-        headers
-        |> ObjectStore.header("content-length")
-        |> ObjectStore.integer(),
-      type: :regular,
-      mtime:
-        headers
-        |> ObjectStore.header("last-modified")
-        |> Timestamps.parse_http_date(),
-      etag:
-        headers
-        |> ObjectStore.header("etag")
-        |> ObjectStore.unquote_etag(),
-      content_type: ObjectStore.header(headers, "content-type"),
-      checksum: algorithm && Checksums.stored(headers, algorithm)
-    }
-  end
+  defp object_stat(headers, algorithm),
+    do: ObjectStore.file_stat(headers, algorithm && Checksums.stored(headers, algorithm))
 
   defp directory_stat(state, path), do: ObjectStore.directory_stat(state, &list_page(state, &1, &2, &3, &4), path)
 
   @impl Fil.Adapter
   def ls(state, path, opts), do: ObjectStore.ls(state, &list_page(state, &1, &2, &3, &4), path, opts)
 
-  # S3 refuses to copy an object onto itself.
   @impl Fil.Adapter
-  def cp(state, path, path, opts) do
-    with {:ok, _stat} <- object_stat(state, path, :regular, nil) do
-      if opts[:if_exists] == :error, do: {:error, %Fil.AlreadyExistsError{reason: :eexist}}, else: :ok
-    end
-  end
-
   def cp(state, src, dest, opts) do
     headers = ObjectStore.put_if_exists([{"x-amz-copy-source", Client.copy_source(state, src)}], opts)
 
     result =
       case Client.request(state, :put, ObjectStore.key(state, dest), headers: headers) do
         {:ok, %{status: 200} = response} -> Client.xml_result(response)
-        {:ok, %{status: 400} = response} -> copy_error(state, src, Client.error(response))
-        {:ok, response} -> {:error, Client.error(response)}
+        {:ok, response} -> copy_error(state, src, dest, response, opts)
         {:error, reason} -> {:error, reason}
       end
 
@@ -607,20 +750,38 @@ defmodule Fil.Adapter.S3 do
   end
 
   # AWS answers a missing source with `404 NoSuchKey`, but some S3-compatible servers (SeaweedFS) send a plain 400, so
-  # an unexplained 400 is checked against the source.
-  defp copy_error(state, src, %Fil.UnknownError{} = error), do: check_source(state, src, error)
-  defp copy_error(_state, _src, error), do: {:error, error}
+  # an unexplained 400 is checked against the source. So is `EntityTooLarge`: a source over 5 GiB is copied in parts.
+  # AWS refuses such a copy with `400 InvalidRequest`, and other servers may say it differently, so the size from the
+  # HeadObject decides, not the code.
+  defp copy_error(state, src, dest, %{status: status} = response, opts) do
+    case Client.error(response) do
+      %Fil.UnknownError{} = error when status == 400 -> check_source(state, src, dest, error, opts)
+      %Fil.InvalidContentError{reason: "EntityTooLarge"} = error -> check_source(state, src, dest, error, opts)
+      error -> {:error, error}
+    end
+  end
 
-  defp check_source(state, src, error) do
+  defp check_source(state, src, dest, error, opts) do
     case Client.request(state, :head, ObjectStore.key(state, src)) do
       {:ok, %{status: 404}} -> {:error, %Fil.NotFoundError{reason: {:http_status, 404}}}
+      {:ok, %{status: 200} = head} -> copy_large(state, src, dest, head, error, opts)
       _other -> {:error, error}
     end
   end
 
-  @impl Fil.Adapter
-  def rename(state, path, path, opts), do: cp(state, path, path, opts)
+  # Without an ETag, a source that changes during a copy in parts would go unnoticed.
+  defp copy_large(state, src, dest, head, error, opts) do
+    size = ObjectStore.content_length(head)
+    etag = ObjectStore.header(head.headers, "etag")
 
+    if is_integer(size) and size > @max_put and etag != nil do
+      MultipartUpload.copy(state, Client.copy_source(state, src), ObjectStore.key(state, dest), head, opts)
+    else
+      {:error, error}
+    end
+  end
+
+  @impl Fil.Adapter
   def rename(state, src, dest, opts) do
     with :ok <- cp(state, src, dest, opts), do: rm(state, src, opts)
   end
@@ -629,14 +790,20 @@ defmodule Fil.Adapter.S3 do
   # optimization is left for later.
   @impl Fil.Adapter
   def rm_rf(state, path, opts) do
-    ObjectStore.rm_rf(state, &list_page(state, &1, &2, &3, &4), path, &rm(state, &1, opts))
+    ObjectStore.rm_rf(
+      state,
+      &list_page(state, &1, &2, &3, &4),
+      &stat(state, &1, type: :regular),
+      path,
+      &rm(state, &1, opts)
+    )
   end
 
   @impl Fil.Adapter
   def url(state, path, _opts),
     do: {:ok, Client.object_url(state, ObjectStore.key(state, path), [], Client.public_base_url(state))}
 
-  # `Fil` has validated `:expires_in` (at most 7 days, the limit of S3) and built `:disposition`.
+  # `Fil` has capped `:expires_at` at 7 days after `:signed_at`, the limit of S3, and built `:disposition`.
   @impl Fil.Adapter
   def signed_url(state, path, opts) do
     with :ok <- Client.check_credentials(state) do
@@ -653,7 +820,6 @@ defmodule Fil.Adapter.S3 do
   @impl Fil.Adapter
   def signed_upload(state, path, opts) do
     with :ok <- Client.check_credentials(state) do
-      now = DateTime.utc_now(:second)
       url = Client.public_object_url(state, ObjectStore.key(state, path))
 
       headers =
@@ -662,15 +828,14 @@ defmodule Fil.Adapter.S3 do
         |> Map.new()
         |> Map.delete("content-length")
 
-      expires_at = DateTime.add(now, Keyword.get(opts, :expires_in, 900))
-
       {:ok,
        %{
          method: :put,
-         url: Client.presign(state, url, :put, opts, now),
+         url: Client.presign(state, url, :put, opts),
          headers: headers,
          fields: [],
-         expires_at: expires_at
+         signed_at: Keyword.fetch!(opts, :signed_at),
+         expires_at: Keyword.fetch!(opts, :expires_at)
        }}
     end
   end
@@ -679,11 +844,21 @@ defmodule Fil.Adapter.S3 do
   ## Listing
   ## ------------------------------------------------------------------
 
-  # One page of ListObjectsV2, for `Fil.Support.ObjectStore`.
+  # One page of ListObjectsV2, for `Fil.Support.ObjectStore`. Without `encoding-type=url`, S3 sends a key with a
+  # character XML 1.0 can't hold (such as `\x01`) as it is, and the whole page fails to parse. Storages that ignore the
+  # parameter answer without `<EncodingType>`, and their names stay as they are.
   defp list_page(state, prefix, delimiter, token, max_keys) do
     with {:ok, result} <- list_request(state, list_params(prefix, delimiter, token, max_keys)) do
-      objects = for contents <- XML.children(result, "Contents"), do: object_listing(contents)
-      prefixes = for common_prefix <- XML.children(result, "CommonPrefixes"), do: XML.text(common_prefix, "Prefix")
+      decode = name_decoder(XML.text(result, "EncodingType"))
+      objects = for contents <- XML.children(result, "Contents"), do: object_listing(contents, decode)
+
+      prefixes =
+        for common_prefix <- XML.children(result, "CommonPrefixes") do
+          common_prefix
+          |> XML.text("Prefix")
+          |> decode.()
+        end
+
       next = if XML.text(result, "IsTruncated") == "true", do: XML.text(result, "NextContinuationToken")
 
       {:ok, objects, prefixes, next}
@@ -702,6 +877,7 @@ defmodule Fil.Adapter.S3 do
     Enum.reject(
       [
         {"list-type", "2"},
+        {"encoding-type", "url"},
         {"prefix", prefix},
         {"delimiter", delimiter},
         {"continuation-token", token},
@@ -711,10 +887,17 @@ defmodule Fil.Adapter.S3 do
     )
   end
 
+  # A `+` is a space (and `%2B` a `+`), as botocore decodes these names.
+  defp name_decoder("url"), do: &URI.decode_www_form/1
+  defp name_decoder(_encoding), do: & &1
+
   # A key ending in `/` is a directory marker (an empty "folder" made in a console), listed as the directory it stands
   # for.
-  defp object_listing(contents) do
-    key = XML.text(contents, "Key")
+  defp object_listing(contents, decode) do
+    key =
+      contents
+      |> XML.text("Key")
+      |> decode.()
 
     if String.ends_with?(key, "/") do
       {key, %Stat{type: :directory}}

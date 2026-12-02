@@ -14,6 +14,8 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
 
   import Bitwise
 
+  require Entry
+
   @end_signature <<0x50, 0x4B, 0x05, 0x06>>
   @end_size 22
   @max_comment 65_535
@@ -24,11 +26,13 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
   @local_header_size 30
   @zip64_extra 0x0001
   @timestamp_extra 0x5455
+  @max_name 1024
+  @max_levels 64
 
   @doc """
   The entries of the archive that are part of the disk, in the archive's order and the first of each name. An entry
-  belongs to the disk when its name is already the normalized path, so nothing outside the root, and no name that two
-  spellings could reach.
+  belongs to the disk when its name is already the normalized path, so nothing outside the root, no control character,
+  and no name that two spellings could reach.
   """
   @spec read(Fil.Ref.t()) :: {:ok, [Entry.t()]} | {:error, Fil.error()}
   def read(archive) do
@@ -36,8 +40,8 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
          tail_start = max(size - @tail_size, 0),
          {:ok, tail} <- Archive.read(archive, tail_start, size - tail_start),
          {:ok, directory, cd_offset} <- directory(archive, tail, tail_start),
-         {:ok, entries} <- entries(directory, cd_offset, []) do
-      {:ok, Enum.uniq_by(entries, &{&1.path, &1.type})}
+         {:ok, headers} <- entries(directory, cd_offset, []) do
+      {:ok, to_entries(headers, cd_offset)}
     end
   end
 
@@ -170,7 +174,7 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
     }
 
     with {:ok, header} <- header(fields, extras(extra, %{}), {time, date}, {cd_offset, name_length}) do
-      entries(rest, cd_offset, add_entry(acc, name, header))
+      entries(rest, cd_offset, [{name, header} | acc])
     end
   end
 
@@ -181,39 +185,70 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
   defp header(fields, extras, {time, date}, {cd_offset, name_length}) do
     with {:ok, size, compressed_size, offset} <- zip64_sizes(extras, fields),
          entry_end = offset + @local_header_size + name_length + compressed_size,
-         :ok <- check_entry(fields.method, size, compressed_size, entry_end, cd_offset) do
+         :ok <- check_entry(fields.method, fields.flags, size, compressed_size, entry_end, cd_offset) do
       fields = %{fields | size: size, compressed_size: compressed_size, offset: offset}
       {:ok, Map.put(fields, :mtime, mtime(extras, time, date))}
     end
   end
 
   # No zip tool writes a stored entry whose sizes differ, or an entry that reaches into the central directory, so either
-  # means the archive is damaged. This also keeps a huge declared size from reading the rest of the archive.
-  defp check_entry(0, size, compressed_size, _end, _cd_offset) when size != compressed_size,
+  # means the archive is damaged. This also keeps a huge declared size from reading the rest of the archive. Encrypted
+  # entries are left alone (they're unsupported anyway): ZipCrypto's 12-byte header counts in the compressed size only.
+  defp check_entry(0, flags, size, compressed_size, _end, _cd_offset)
+       when size != compressed_size and not Entry.encrypted?(flags),
+       do: {:error, Archive.bad_archive(:central_directory)}
+
+  defp check_entry(_method, _flags, _size, _compressed_size, entry_end, cd_offset) when entry_end > cd_offset,
     do: {:error, Archive.bad_archive(:central_directory)}
 
-  defp check_entry(_method, _size, _compressed_size, entry_end, cd_offset) when entry_end > cd_offset,
-    do: {:error, Archive.bad_archive(:central_directory)}
+  defp check_entry(_method, _flags, _size, _compressed_size, _end, _cd_offset), do: :ok
 
-  defp check_entry(_method, _size, _compressed_size, _end, _cd_offset), do: :ok
+  # An entry's content has to end before the next local header, or before the central directory after the last one,
+  # because a part of a stored entry has no CRC-32: local fields longer than that space would move it onto bytes of
+  # another entry. Entries left out of the disk still count as the next one.
+  defp to_entries(headers, cd_offset) do
+    next_offsets = next_offsets(headers, cd_offset)
 
-  defp add_entry(acc, name, header) do
-    case disk_path(name) do
-      {:ok, path, type} -> [struct!(Entry, Map.merge(header, %{path: path, type: type})) | acc]
-      :error -> acc
-    end
+    entries =
+      for {name, header} <- headers, {:ok, path, type} <- [disk_path(name)] do
+        fields = Map.merge(header, %{path: path, type: type, next_offset: Map.fetch!(next_offsets, header.offset)})
+        struct!(Entry, fields)
+      end
+
+    Enum.uniq_by(entries, &{&1.path, &1.type})
   end
 
-  defp disk_path(name) do
-    {path, type} =
-      name
-      |> decode_name()
-      |> split_slash()
+  # Each local header's offset with the offset that follows it, walked from the central directory backwards.
+  defp next_offsets(headers, cd_offset) do
+    {pairs, _first} =
+      headers
+      |> Enum.map(fn {_name, header} -> header.offset end)
+      |> Enum.uniq()
+      |> Enum.sort(:desc)
+      |> Enum.map_reduce(cd_offset, fn offset, next -> {{offset, next}, offset} end)
 
-    case Fil.Support.Path.normalize(path) do
+    Map.new(pairs)
+  end
+
+  # A name can be 64 KiB, and a deep one costs every recursive listing work for each of its parents, so the work per
+  # entry grows with the square of its depth.
+  defp disk_path(name) do
+    decoded = decode_name(name)
+    {path, type} = split_slash(decoded)
+
+    case byte_size(decoded) <= @max_name && levels(path) <= @max_levels && Fil.Support.Path.normalize(path) do
       {:ok, ^path} when path != "." -> {:ok, path, type}
       _other -> :error
     end
+  end
+
+  defp levels(path) do
+    slashes =
+      path
+      |> :binary.matches("/")
+      |> length()
+
+    slashes + 1
   end
 
   # Names are UTF-8 when the flag says so. Without it the format says CP437, but most tools write UTF-8 anyway, so a

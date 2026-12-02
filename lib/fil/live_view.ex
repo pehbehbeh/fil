@@ -90,8 +90,9 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     unless you put it there, because it can be anything: `../../config.exs`, a name another user already has, or
     `index.html`.
 
-    A path that leaves the target gives a `Fil.InvalidPathError` with `reason: :ebadpath` when the file is stored:
-    with a directory as the target, `"../other.png"` is refused, and with a disk, a path that leaves the disk root.
+    A path that leaves the target or contains a control character gives a `Fil.InvalidPathError` with
+    `reason: :ebadpath` when the file is stored: with a directory as the target, `"../other.png"` is refused, and with a
+    disk, a path that leaves the disk root.
 
     LiveView's `accept:` lets a file through when its type or its extension matches, and the type comes from the
     browser. With `accept: ~w(.png)`, a file named `evil.html` sent as `image/png` is accepted, and `filename/1` would
@@ -324,9 +325,12 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     takes the file at the path for the upload.
 
     A path the extension check refuses gives the entry the error `{:external_metadata_failure, %{reason: :extension}}`
-    in `Phoenix.Component.upload_errors/2`. Any other error, such as a disk that can't sign URLs, gives
-    `{:external_metadata_failure, %{reason: :error}}` and is logged with `Logger.error/1`. LiveView sends the error to
-    the browser too, so it holds no message, which would name the disk and the path.
+    in `Phoenix.Component.upload_errors/2`. An upload `Fil.Plugin.Validation` refuses when it's signed gives
+    `%{reason: :extension}`, `%{reason: :content_type}`, `%{reason: :too_large, max_size: max}` or
+    `%{reason: :too_small, min_size: min}` in the same tuple. Any other error, such as a disk that can't sign URLs,
+    gives `{:external_metadata_failure, %{reason: :error}}` and is logged with `Logger.error/1`. LiveView sends the
+    error to the browser too, so it holds no message, which would name the disk and the path. A negative size, which
+    only a crafted client sends, gives `%{reason: :error}` as well, without signing anything or logging it.
 
     ## Options
 
@@ -337,14 +341,7 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     def external(target, opts \\ []) do
       opts = NimbleOptions.validate!(opts, @external_schema)
 
-      fn %UploadEntry{} = entry, %Socket{} = socket ->
-        conf = Map.fetch!(socket.assigns.uploads, entry.upload_config)
-
-        case sign(target, entry, Keyword.put_new(opts, :extensions, Fil.Support.Accept.extensions(conf.accept))) do
-          {:ok, meta} -> {:ok, meta, socket}
-          {:error, error} -> {:error, error_meta(error), socket}
-        end
-      end
+      fn %UploadEntry{} = entry, %Socket{} = socket -> sign_entry(target, entry, socket, opts) end
     end
 
     @doc """
@@ -622,9 +619,14 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
         {:error, error} -> {:noreply, put_flash(socket, :error, translate_error(Fil.LiveView.upload_error(error)))}
 
     - "The file is larger than %{max}": `:too_large`, and a `Fil.InvalidContentError` with `reason: :too_large` or
-      `"EntityTooLarge"`. Without the upload, "The file is too large".
-    - "This type of file isn't accepted": `:not_accepted`, a `Fil.InvalidContentError` with `reason: :extension`, and
-      `{:external_metadata_failure, %{reason: :extension}}`.
+      `"EntityTooLarge"`. Without the upload, "The file is too large". With `reason: {:too_large, max}` from
+      `Fil.Plugin.Validation`, or `{:external_metadata_failure, %{reason: :too_large, max_size: max}}` from a direct
+      upload, it names that `max`.
+    - "The file is smaller than %{min}": a `Fil.InvalidContentError` with `reason: {:too_small, min}` and an integer
+      `min`, and `{:external_metadata_failure, %{reason: :too_small, min_size: min}}`.
+    - "This type of file isn't accepted": `:not_accepted`, a `Fil.InvalidContentError` with `reason: :extension` or
+      Validation's `{:extension, _}`, `{:content_type, _}` and `{:content_type_mismatch, _, _}`, and
+      `{:external_metadata_failure, %{reason: reason}}` with `:extension` or `:content_type`.
     - "You can upload at most %{count} file(s)": `:too_many_files`. Without the upload, "Too many files".
     - "A file with this name already exists": any other `Fil.AlreadyExistsError`. Paths from `filename/1` never
       collide, so it comes from a `:path` of your own.
@@ -640,6 +642,14 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
         {"The file is larger than %{max}", [max: "5 MB", max_file_size: 5_000_000]}
         iex> Fil.LiveView.upload_error(:too_many_files, upload)
         {"You can upload at most %{count} file(s)", [count: 3]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_large, 1_000_000}}, upload)
+        {"The file is larger than %{max}", [max: "1 MB", max_file_size: 1_000_000]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_small, 1000}})
+        {"The file is smaller than %{min}", [min: "1 KB", min_size: 1000]}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:too_small, {100, 100}}})
+        {"The file couldn't be uploaded", []}
+        iex> Fil.LiveView.upload_error(%Fil.InvalidContentError{reason: {:content_type_mismatch, "image/png", nil}})
+        {"This type of file isn't accepted", []}
         iex> Fil.LiveView.upload_error(%Fil.AlreadyExistsError{})
         {"A file with this name already exists", []}
         iex> Fil.LiveView.upload_error(%Fil.AlreadyExistsError{reason: :before_upload})
@@ -802,11 +812,12 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     defp check_uploaded(_ref, nil, _signed_at), do: :ok
 
     # The upload was signed with the content type of the path and the size the browser reported. Storage that doesn't
-    # enforce them (`Fil.Disk.binds_uploads?/1`, Azure) may hold another file, which is checked here. Where they're
-    # enforced, plugins may still have changed what's stored (`Fil.Plug` writes through them), so nothing is checked.
+    # enforce them (`Fil.Disk.upload_binding/1` is `:none`, as on Azure) may hold another file, which is checked here.
+    # Where they're enforced, plugins may still have changed what's stored (`Fil.Plug` writes through them), so nothing
+    # is checked.
     defp check_unbound(ref, stat, entry) do
       cond do
-        Fil.Disk.binds_uploads?(ref.disk) ->
+        Fil.Disk.upload_binding(ref.disk) != :none ->
           :ok
 
         stat.size != entry.client_size ->
@@ -842,13 +853,27 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
 
     defp check_size(ref, _size, _max_file_size), do: {:ok, ref}
 
+    # LiveView refuses sizes over `max_file_size` and non-integers, but not negative ones, which a crafted client can
+    # send and `Fil.signed_upload/3` would raise on. It's the client's value, not a problem with the disk, so it isn't
+    # logged.
+    defp sign_entry(_target, %UploadEntry{client_size: size}, socket, _opts) when size < 0,
+      do: {:error, %{reason: :error}, socket}
+
+    defp sign_entry(target, entry, socket, opts) do
+      conf = Map.fetch!(socket.assigns.uploads, entry.upload_config)
+
+      case sign(target, entry, Keyword.put_new(opts, :extensions, Fil.Support.Accept.extensions(conf.accept))) do
+        {:ok, meta} -> {:ok, meta, socket}
+        {:error, error} -> {:error, error_meta(error), socket}
+      end
+    end
+
     # Signs the upload URL for `external/2`, with the content type of the path, as a written file gets it. The browser
     # can't set `content-length`, and sends the size of the file it has, which LiveView checked against
     # `max_file_size` already.
     defp sign(target, entry, opts) do
       ref = build_ref(target, entry, opts[:path])
       content_type = MIME.from_path(ref.path)
-      signed_at = System.os_time(:second)
 
       signed =
         with :ok <- Fil.Support.Accept.check(ref, opts[:extensions], :signed_upload) do
@@ -872,14 +897,26 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
            headers: upload.headers,
            fields: fields,
            path: ref.path,
-           signed_at: signed_at
+           signed_at: DateTime.to_unix(upload.signed_at)
          }}
       end
     end
 
     # LiveView sends the error meta to the browser, so it holds only a reason, and the message, which names the disk and
-    # the path, goes to the log. A refused extension comes from the user's file, so it isn't logged.
+    # the path, goes to the log. A file refused for its extension, type or size (by `Fil.Plugin.Validation`) comes from
+    # the user, so it isn't logged.
     defp error_meta(%Fil.InvalidContentError{reason: :extension}), do: %{reason: :extension}
+    defp error_meta(%Fil.InvalidContentError{reason: {:extension, _extension}}), do: %{reason: :extension}
+
+    defp error_meta(%Fil.InvalidContentError{reason: reason})
+         when is_tuple(reason) and elem(reason, 0) in [:content_type, :content_type_mismatch],
+         do: %{reason: :content_type}
+
+    defp error_meta(%Fil.InvalidContentError{reason: {:too_large, max}}) when is_integer(max),
+      do: %{reason: :too_large, max_size: max}
+
+    defp error_meta(%Fil.InvalidContentError{reason: {:too_small, min}}) when is_integer(min),
+      do: %{reason: :too_small, min_size: min}
 
     defp error_meta(error) do
       Logger.error("Fil.LiveView.external/2: " <> Exception.message(error))
@@ -905,8 +942,8 @@ if Code.ensure_loaded?(Phoenix.LiveView) do
     end
 
     # A directory is a jail: the path is normalized on its own, so its `..` can't climb out of the directory. A path
-    # that tries also climbs out of the disk root on its own, so it's kept as it is, and using the ref gives a
-    # `Fil.InvalidPathError` with `reason: :ebadpath`, as for any other path that leaves the root.
+    # that tries also climbs out of the disk root on its own, and one with a control character is refused anywhere, so
+    # either is kept as it is, and using the ref gives a `Fil.InvalidPathError` with `reason: :ebadpath`.
     defp directory_ref(disk, dir, path) do
       case Fil.Support.Path.normalize(path) do
         {:ok, normalized} -> Fil.ref(disk, Path.join(dir, normalized))

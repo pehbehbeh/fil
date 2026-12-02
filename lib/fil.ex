@@ -13,8 +13,9 @@ defmodule Fil do
   alias Fil.Stat
   alias Fil.Support.Checksum
   alias Fil.Support.Content
+  alias Fil.Support.SigningTime
   alias Fil.Support.Sized
-  alias Fil.Support.Telemetry
+  alias Fil.Support.Transfer
 
   @typedoc """
   An error from an adapter or from `Fil` itself. Each struct stands for what the caller can do about it, and means the
@@ -51,6 +52,7 @@ defmodule Fil do
     * `:headers`: the headers the client has to send along, as a map of lowercase names to values
     * `:fields`: for `:post`, the form fields that go before the file, as `{name, value}` pairs in the order they're
       sent. The file goes last, as the field `file`. Empty for `:put`
+    * `:signed_at`: when the upload was signed. A file at the path that's older than this isn't the upload's
     * `:expires_at`: when the URL stops working, so a client can ask for a new one instead of failing
 
   Clients have to send exactly what's here: the method, every header and every field. They differ between disks, and
@@ -63,6 +65,7 @@ defmodule Fil do
           url: String.t(),
           headers: %{optional(String.t()) => String.t()},
           fields: [{String.t(), String.t()}],
+          signed_at: DateTime.t(),
           expires_at: DateTime.t()
         }
 
@@ -86,7 +89,10 @@ defmodule Fil do
     ],
     content_type: [
       type: :string,
-      doc: "Stored as the object's content type where the storage keeps one."
+      doc: """
+      Stored as the object's content type where the storage keeps one. Without it, a stream from `stream/3` is written
+      with the content type its adapter found, so a copy across disks keeps the source's.
+      """
     ],
     checksum: [
       type: {:in, @checksums},
@@ -221,8 +227,8 @@ defmodule Fil do
 
   @expires_in_option [
     expires_in: [
-      type: {:in, 1..(7 * 24 * 60 * 60)},
-      default: 900,
+      type: {:in, 1..SigningTime.max_expires_in()},
+      default: SigningTime.default_expires_in(),
       doc: "How long the URL stays valid, in seconds. At most 7 days (`604800`), the cap of S3."
     ]
   ]
@@ -253,6 +259,23 @@ defmodule Fil do
                              was uploaded with outside `Fil`, and the other disks send none. `Fil.Plug` shows a type a
                              browser runs, such as HTML, inline only in a sandbox (see
                              [Security](Fil.Plug.html#module-security)).
+                             """
+                           ],
+                           window: [
+                             type: :pos_integer,
+                             doc: """
+                             Signs every URL in the same window of this many seconds with the start of the window,
+                             counted from the Unix epoch, so they're the same on every call and every server. The URL
+                             expires `:expires_in` seconds after the window ends. `:window` and `:expires_in` together
+                             can be at most 7 days, because S3 counts its cap from the signing time.
+                             """
+                           ],
+                           signed_at: [
+                             type: {:struct, DateTime},
+                             doc: """
+                             The signing time, for a caller that picks its own window. The URL expires `:expires_in`
+                             seconds after it. It can't be in the future, or so long ago that the URL has expired.
+                             Replaces a disk's default `:window`, but can't be combined with `:window` in a call.
                              """
                            ]
                          ] ++ @query_option
@@ -609,7 +632,9 @@ defmodule Fil do
   Lists a directory. The whole listing is loaded into memory.
 
   One level deep by default; pass `recursive: true` to walk the whole subtree. Paths are relative to the disk root, and
-  a missing directory returns an empty list.
+  a missing directory returns an empty list. Names that another program stored and that `Fil` refuses as paths, such as
+  one with a newline, are left out, and so are names that aren't normalized paths, such as `dir//x` or `/lead` on an
+  object store, because a ref to one would name another file.
 
   A one-level listing includes directories. A recursive listing returns files only, unless you ask for its directories
   with `type: :directory`: at least every directory that holds a file, because object stores have directories only
@@ -885,8 +910,16 @@ defmodule Fil do
   Within one disk, `Fil` uses the adapter's native copy. Across disks, it streams the file from the source to the
   destination (see `stream/3`), with the size the source's adapter found, so S3 sends the upload in one request too.
   When a plugin on the source changes the content, or the adapter doesn't know the size, S3 uploads the file in parts.
-  A source that changes size while it's copied fails the copy with a `Fil.ConflictError`. The destination may be a
-  ref, or a bare path on the source's disk.
+  The copy keeps the source's stored content type unless the call gives a `content_type:`, and gets none when a plugin
+  on the source changes the content. A source that changes size while it's copied fails the copy with a
+  `Fil.ConflictError`. The destination may be a ref, or a bare path on the source's disk.
+
+  A copy or a move onto its own path leaves the file where it is, also between two disks of the same storage
+  (`Fil.Disk.same_storage?/2`), and returns the destination ref. So does one between two disks whose roots overlap, such
+  as Local disks at `/data` and `/data/avatars`, on the adapters with `c:Fil.Adapter.location/2` (Local, Memory, S3
+  and Azure Blob). It still fails with a `Fil.NotFoundError` when the file is missing or a directory, with a
+  `Fil.AlreadyExistsError` when the call is exclusive (`if_exists: :error`), and with a `Fil.AccessDeniedError` on a
+  read-only disk.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> other = Fil.disk(adapter: Fil.Adapter.Memory, root: "other")
@@ -926,8 +959,18 @@ defmodule Fil do
   Moves a file and returns the destination ref.
 
   Within one disk, `Fil` uses the adapter's native rename. Across disks, it copies the file and then deletes the source.
-  If the delete fails, the copy stays at the destination, the source stays where it was, and the error is the delete's,
-  with `op: :rename` and the source's path and disk.
+  A move off a read-only disk (`Fil.Plugin.ReadOnly` or `Fil.Adapter.Zip`) returns a `Fil.AccessDeniedError` with
+  `reason: :read_only` before anything is copied. If the delete fails for another reason, the copy stays at the
+  destination, the source stays where it was, and the error is the delete's, with `op: :rename` and the source's path
+  and disk.
+
+  The delete across disks doesn't check that the source is still the version it copied, because `rm/2` has no
+  conditional delete. A write to the source during the move can be lost: the move returns `{:ok, ref}`, the
+  destination holds the old content, and the new one is deleted. An app with other writers to the source can copy with
+  `cp/3` instead, and delete the source itself once it knows no writer changed it, for example under a lock its
+  writers share.
+
+  A move onto its own path leaves the file where it is, as described in `cp/2`.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> Fil.write!(disk, "draft.txt", "World")
@@ -1017,8 +1060,8 @@ defmodule Fil do
 
   ## Options
 
-  A disk can set defaults for `:expires_in` and `:disposition` with the `:signed_url` option of `Fil.disk/1`. The
-  options of a call replace them.
+  A disk can set defaults for `:expires_in`, `:disposition` and `:window` with the `:signed_url` option of `Fil.disk/1`.
+  The options of a call replace them.
 
   #{NimbleOptions.docs(@signed_url_schema)}
 
@@ -1030,12 +1073,23 @@ defmodule Fil do
       Fil.signed_url(s3, "uploads/7f3a.pdf", disposition: {:attachment, "Invoice 2026-09.pdf"})
       #=> {:ok, "https://bucket.s3.eu-central-1.amazonaws.com/uploads/7f3a.pdf?...&response-content-disposition=..."}
 
+  Each call signs a new URL, so a browser downloads an image again on every page that renders one. With `:window`, the
+  URL stays the same for the whole window and the browser can cache the file. Each URL works for at least `:expires_in`
+  and at most `:window` plus `:expires_in` seconds:
+
+      Fil.signed_url(s3, "logos/acme.png", window: 3600, expires_in: 1800)
+
+  S3 URLs signed with temporary credentials (a `:session_token`) still change when the credentials do.
+
   S3 signs its own URLs. Local and memory disks can't, so they need `Fil.Plugin.URL` with a `:secret`, and `Fil.Plug`
   serves the URLs from your application:
 
       iex> disk =
       ...>   Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
-      ...>   |> Fil.Plugin.URL.attach(base_url: "http://localhost:4000/storage", secret: "secret")
+      ...>   |> Fil.Plugin.URL.attach(
+      ...>     base_url: "http://localhost:4000/storage",
+      ...>     secret: "a development secret of 32 bytes"
+      ...>   )
       iex> {:ok, url} = Fil.signed_url(disk, "cv.pdf")
       iex> url =~ ~r"^http://localhost:4000/storage/cv.pdf[?]expires=[0-9]+&signature="
       true
@@ -1061,15 +1115,17 @@ defmodule Fil do
     opts =
       ref
       |> signing_defaults(:signed_url)
+      |> drop_default_window(opts)
       |> Keyword.merge(opts)
       |> validate!(@signed_url_schema)
 
     check_disposition!(opts)
     check_query!(opts[:query])
+    signing_opts = SigningTime.put(opts, DateTime.utc_now())
 
     # The file name for `disposition: :attachment` comes from the normalized path, so `docs/..` doesn't become `..`.
     with {:ok, ref} <- resolve(ref, :signed_url) do
-      run(ref, :signed_url, put_disposition(opts, Path.basename(ref.path)))
+      run(ref, :signed_url, put_disposition(signing_opts, Path.basename(ref.path)))
     end
   end
 
@@ -1103,6 +1159,7 @@ defmodule Fil do
       #=>    url: "https://bucket.s3.eu-central-1.amazonaws.com/avatars/7f3a.png?X-Amz-Algorithm=...",
       #=>    headers: %{"content-type" => "image/png", "if-none-match" => "*"},
       #=>    fields: [],
+      #=>    signed_at: ~U[2026-10-15 12:00:00Z],
       #=>    expires_at: ~U[2026-10-15 12:15:00Z]
       #=>  }}
 
@@ -1111,7 +1168,10 @@ defmodule Fil do
 
       iex> disk =
       ...>   Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
-      ...>   |> Fil.Plugin.URL.attach(base_url: "http://localhost:4000/storage", secret: "secret")
+      ...>   |> Fil.Plugin.URL.attach(
+      ...>     base_url: "http://localhost:4000/storage",
+      ...>     secret: "a development secret of 32 bytes"
+      ...>   )
       iex> {:ok, upload} = Fil.signed_upload(disk, "a.png", content_type: "image/png")
       iex> upload.headers
       %{"content-type" => "image/png"}
@@ -1145,9 +1205,10 @@ defmodule Fil do
       |> validate!(@signed_upload_schema)
 
     check_query!(opts[:query])
+    signing_opts = SigningTime.put(opts, DateTime.utc_now())
 
     with {:ok, ref} <- resolve(ref, :signed_upload) do
-      run(ref, :signed_upload, opts)
+      run(ref, :signed_upload, signing_opts)
     end
   end
 
@@ -1403,9 +1464,11 @@ defmodule Fil do
   # plugin declared. Returns the content, the options and the size, if it's known. `size: :unknown` only turns off
   # finding the size, so it's dropped here, and plugins and adapters never see it.
   defp check_content!(content, opts) do
-    case Keyword.pop(opts, :size) do
+    with_type = put_found_content_type(opts, content)
+
+    case Keyword.pop(with_type, :size) do
       {:unknown, without_size} -> check_content!(content, without_size, :unknown)
-      {size, _opts} -> check_content!(content, opts, size)
+      {size, _opts} -> check_content!(content, with_type, size)
     end
   end
 
@@ -1417,6 +1480,13 @@ defmodule Fil do
       true -> check_known_size(content, opts)
     end
   end
+
+  # The content type the adapter of `stream/3` found counts as given to the call, so `Fil.Plugin.ContentType` on the
+  # destination doesn't replace it.
+  defp put_found_content_type(opts, %Sized{content_type: content_type}) when is_binary(content_type),
+    do: Keyword.put_new(opts, :content_type, content_type)
+
+  defp put_found_content_type(opts, _content), do: opts
 
   defp check_iodata_size!(content, size) do
     case iodata_length!(content) do
@@ -1465,6 +1535,10 @@ defmodule Fil do
   defp signing_defaults(%Ref{disk: %Disk{} = disk}, name), do: Map.fetch!(disk, name)
   defp signing_defaults(_not_a_ref, _name), do: []
 
+  defp drop_default_window(defaults, opts) do
+    if Keyword.has_key?(opts, :signed_at), do: Keyword.delete(defaults, :window), else: defaults
+  end
+
   defp check_disposition!(opts) do
     case opts[:disposition] do
       {:attachment, ""} -> raise ArgumentError, "the file name of the :disposition option can't be empty"
@@ -1511,63 +1585,12 @@ defmodule Fil do
     end
   end
 
-  defp transfer(%Ref{} = src, dest, opts, name) do
-    dest = dest_ref(dest, src)
-    rejection = {%Op{disk: src.disk, name: name, path: src.path, dest: dest.path}, %{dest_disk: dest.disk}}
-
-    with {:ok, src_ref} <- resolve(src, name, rejection),
-         {:ok, dest_ref} <- resolve(dest, name, rejection) do
-      if src_ref.disk == dest_ref.disk do
-        run(src_ref, name, opts, dest: dest_ref.path)
-      else
-        across_disks(src_ref, dest_ref, opts, name)
-      end
-    end
-  end
-
+  defp transfer(%Ref{} = src, dest, opts, name), do: Transfer.run(name, src, dest_ref(dest, src), opts)
   defp transfer(other, _dest, _opts, _name), do: not_a_ref!(other)
 
-  # A copy across disks is an operation of its own for `Fil.Telemetry`, with the read, the write and the delete nested
-  # in it.
-  defp across_disks(src, dest, opts, name) do
-    op = %Op{disk: src.disk, name: name, path: src.path, dest: dest.path}
+  defp resolve(%Ref{} = ref, name), do: Op.resolve(ref, %Op{disk: ref.disk, name: name, path: ref.path})
 
-    Telemetry.span(op, [metadata: %{dest_disk: dest.disk}], fn _op, _metadata ->
-      name
-      |> cross_disk(src, dest, opts)
-      |> name_op(name)
-    end)
-  end
-
-  # A copy across disks runs as a read, a write and a delete, but the error reports the call the caller made.
-  defp name_op({:error, %{op: _} = error}, name), do: {:error, %{error | op: name}}
-  defp name_op(result, _name), do: result
-
-  # The write sends the stream with the size the source's adapter found, if it did (see `check_content!/2`). An error
-  # the source raises while it's streamed, or a source that changes size meanwhile, comes back from the write with the
-  # source's context.
-  defp cross_disk(:cp, src, dest, opts) do
-    with {:ok, content} <- stream(src), do: write(dest, content, opts)
-  end
-
-  defp cross_disk(:rename, src, dest, opts) do
-    with {:ok, dest_ref} <- cross_disk(:cp, src, dest, opts),
-         {:ok, _} <- rm(src) do
-      {:ok, dest_ref}
-    end
-  end
-
-  defp resolve(%Ref{} = ref, name), do: resolve(ref, name, {%Op{disk: ref.disk, name: name, path: ref.path}, %{}})
   defp resolve(other, _name), do: not_a_ref!(other)
-
-  # A path that escapes the disk root never reaches `Fil.Op.run/1`, but it's still an operation that failed, so it emits
-  # the events of one, described by `rejection`: the op and extra metadata.
-  defp resolve(ref, name, {op, extra}) do
-    case Ref.normalize(ref) do
-      {:ok, ref} -> {:ok, ref}
-      {:error, error} -> Telemetry.span(op, [metadata: extra], fn _op, _metadata -> {:error, %{error | op: name}} end)
-    end
-  end
 
   defp dest_ref(path, %Ref{disk: disk}) when is_binary(path), do: Ref.new(disk, path)
   defp dest_ref(%Ref{} = ref, _src), do: ref

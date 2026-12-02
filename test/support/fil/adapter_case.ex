@@ -27,13 +27,20 @@ defmodule Fil.AdapterCase do
         def fil_disk(%{tmp_dir: tmp_dir}) do
           [adapter: Fil.Adapter.Local, root: Path.join(tmp_dir, "primary")]
           |> Fil.disk()
-          |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+          |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+        end
+
+        def fil_nested_disk(%{tmp_dir: tmp_dir}) do
+          Fil.disk(adapter: Fil.Adapter.Local, root: Path.join(tmp_dir, "primary/nested"))
         end
       end
 
   `fil_other_disk/1` builds the second disk for the cross-disk tests. It defaults to a local disk in the test's
   temporary directory and can be overridden. Every case gets `@moduletag :tmp_dir`, so ExUnit gives each test its own
   directory.
+
+  `fil_nested_disk/1` builds a disk of the same adapter whose root is the directory `nested` on the disk under test, for
+  the tests of overlapping roots. It has no default, because only the adapter knows how to nest a root.
 
   `fil_request/4` sends the requests of the signed URL tests. It defaults to `plug_request/4`, which serves the disk
   with `Fil.Plug`, for disks that sign with `Fil.Plugin.URL`. Override it when the storage signs its own URLs, and send
@@ -187,6 +194,9 @@ defmodule Fil.AdapterCase do
   @doc "Builds the second disk, used by the cross-disk tests."
   @callback fil_other_disk(map()) :: Fil.Disk.t()
 
+  @doc "Builds a disk of the same adapter whose root is the directory `nested` of the disk under test."
+  @callback fil_nested_disk(map()) :: Fil.Disk.t()
+
   @doc """
   Sends a request to a URL the disk built, and returns `{status, headers, body}`. `opts` has the request's `:body` (a
   binary, or `nil`) and `:headers`. Defaults to `plug_request/4`. An adapter whose storage signs URLs itself overrides
@@ -274,14 +284,17 @@ defmodule Fil.AdapterCase do
         assert Fil.read(disk, "deeply/nested/tree/file.txt") == {:ok, "here"}
       end
 
-      test "handles unicode, spaces and dots in paths", %{disk: disk} do
-        paths = ["ünïcödé/ümlaut.txt", "with spaces/a file.txt", "dotted/v1.2.3/notes.txt"]
+      test "handles unicode, spaces, plus signs and dots in paths", %{disk: disk} do
+        paths = ["ünïcödé/ümlaut.txt", "with spaces/a file.txt", "plus/a+b.txt", "dotted/v1.2.3/notes.txt"]
 
         for path <- paths do
           assert {:ok, ref} = Fil.write(disk, path, path)
           assert ref.path == path
           assert Fil.read(disk, path) == {:ok, path}
         end
+
+        assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+        assert Enum.map(listed, & &1.path) == Enum.sort(paths)
       end
 
       test "writes a file whose name is near the filesystem's limit", %{disk: disk} do
@@ -668,6 +681,31 @@ defmodule Fil.AdapterCase do
         assert kept.path == "kept.txt"
       end
 
+      test "a plugin that rejects an empty stream of size 0 at its end writes nothing", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "kept.txt", "original")
+
+        rejecting =
+          Fil.attach(disk, :reject, fn op, next, _opts ->
+            op
+            |> Fil.Op.scan_content(0, fn _chunk, count -> count + 1 end, fn _count ->
+              raise %Fil.InvalidContentError{reason: :empty}
+            end)
+            |> next.()
+          end)
+
+        for path <- ["kept.txt", "new.txt"] do
+          assert {:error, %Fil.InvalidContentError{op: :write, path: ^path, reason: :empty} = error} =
+                   Fil.write(rejecting, path, Stream.map([], & &1), size: 0)
+
+          assert error.disk == rejecting
+        end
+
+        assert Fil.read(disk, "kept.txt") == {:ok, "original"}
+        refute Fil.exists?(disk, "new.txt")
+        assert {:ok, [kept]} = Fil.ls(disk)
+        assert kept.path == "kept.txt"
+      end
+
       test "scanning content keeps it, its chunks and its size", %{disk: disk} do
         test = self()
         content = :crypto.strong_rand_bytes(50_000)
@@ -1006,6 +1044,31 @@ defmodule Fil.AdapterCase do
         assert Fil.dir?(disk, ".")
       end
 
+      test "the root is a directory, so reading, writing, removing, copying, moving or signing it as a file is :eisdir",
+           %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+
+        for result <- [
+              Fil.read(disk, "."),
+              Fil.stream(disk, "."),
+              Fil.write(disk, ".", "x"),
+              Fil.rm(disk, "."),
+              Fil.cp(disk, "a.txt", "."),
+              Fil.rename(disk, "a.txt", "."),
+              Fil.cp(disk, ".", "b.txt"),
+              Fil.rename(disk, ".", "b.txt"),
+              Fil.url(disk, "."),
+              Fil.signed_url(disk, "."),
+              Fil.signed_upload(disk, ".")
+            ] do
+          assert {:error, %Fil.InvalidPathError{reason: :eisdir, path: "."}} = result
+        end
+
+        assert Fil.read(disk, "a.txt") == {:ok, "a"}
+        refute Fil.exists?(disk, "b.txt")
+        assert Fil.dir?(disk, ".")
+      end
+
       test "exists? with a type, regular? and dir?", %{disk: disk} do
         assert {:ok, leaf} = Fil.write(disk, "tree/leaf.txt", "leaf")
         tree = Fil.ref(disk, "tree")
@@ -1234,17 +1297,65 @@ defmodule Fil.AdapterCase do
         assert Fil.read(disk, "b.txt", verify_checksum: true) == {:ok, "hello"}
       end
 
-      test "a copy or a move onto itself leaves the file as it is", %{disk: disk} do
-        assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+      test "a copy or a move onto itself leaves the file as it is, also from another disk of the same storage",
+           %{disk: disk} do
+        assert {:ok, source} = Fil.write(disk, "a.txt", "a", content_type: "text/markdown")
+        assert {:ok, %Fil.Stat{content_type: content_type}} = Fil.stat(source)
+        attached = Fil.PluginHelper.same_storage(disk)
 
-        for copy_or_move <- [&Fil.cp/4, &Fil.rename/4] do
-          assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(disk, "a.txt", "a.txt", [])
-
-          assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} =
-                   copy_or_move.(disk, "a.txt", "a.txt", if_exists: :error)
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3], dest <- [source, Fil.ref(attached, "a.txt")] do
+          assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(source, dest, [])
+          assert {:error, %Fil.AlreadyExistsError{path: "a.txt"}} = copy_or_move.(source, dest, if_exists: :error)
 
           assert Fil.read(disk, "a.txt") == {:ok, "a"}
+          assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(source)
         end
+      end
+
+      test "a copy or a move onto itself from a disk rooted inside the other leaves the file as it is", context do
+        %{disk: disk} = context
+        nested = fil_nested_disk(context)
+        assert {:ok, source} = Fil.write(disk, "nested/a.txt", "a")
+        nested_source = Fil.ref(nested, "a.txt")
+
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3],
+            {src, dest} <- [{source, nested_source}, {nested_source, source}] do
+          assert {:ok, ^dest} = copy_or_move.(src, dest, [])
+          assert {:error, %Fil.AlreadyExistsError{}} = copy_or_move.(src, dest, if_exists: :error)
+          assert Fil.read(disk, "nested/a.txt") == {:ok, "a"}
+        end
+
+        assert {:error, %Fil.NotFoundError{}} = Fil.rename(disk, "nested/nope.txt", Fil.ref(nested, "nope.txt"))
+      end
+
+      test "a copy or a move of a missing file or a directory onto itself is not found", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "dir/a.txt", "a")
+        attached = Fil.PluginHelper.same_storage(disk)
+
+        for path <- ["nope.txt", "dir"],
+            copy_or_move <- [&Fil.cp/3, &Fil.rename/3],
+            dest <- [Fil.ref(disk, path), Fil.ref(attached, path)],
+            if_exists <- [:overwrite, :error] do
+          src = Fil.ref(disk, path)
+          assert {:error, %Fil.NotFoundError{path: ^path}} = copy_or_move.(src, dest, if_exists: if_exists)
+        end
+
+        refute Fil.exists?(disk, "nope.txt")
+        assert Fil.read(disk, "dir/a.txt") == {:ok, "a"}
+      end
+
+      test "a copy or a move that fails on its destination has the destination's path", %{disk: disk} do
+        assert {:ok, source} = Fil.write(disk, "source.txt", "source")
+        assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")
+        dest = Fil.ref(disk, "dir")
+
+        # A directory can't be replaced by a file (Local), a key prefix can share its name with a file (S3, Memory).
+        for copy_or_move <- [&Fil.cp/3, &Fil.rename/3] do
+          result = copy_or_move.(source, dest, [])
+          assert match?({:ok, _}, result) or match?({:error, %{path: "dir"}}, result)
+        end
+
+        assert Fil.read(disk, "dir/file.txt") == {:ok, "content"}
       end
 
       test "an error across disks names the call", %{disk: disk, other_disk: other_disk} do
@@ -1271,6 +1382,27 @@ defmodule Fil.AdapterCase do
         assert ref.disk == other_disk
         assert Fil.read(other_disk, "moved.txt") == {:ok, "content"}
         assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, "moving.txt")
+      end
+
+      test "a copy or a move across disks keeps the content type, as does a write of a stream", %{disk: disk} do
+        # The destination stores every content type it's given, so it shows what the source passed on.
+        Fil.Adapter.Memory.checkout()
+        copies = Fil.disk(adapter: Fil.Adapter.Memory, root: "copies")
+
+        assert {:ok, source} = Fil.write(disk, "image.bin", "PNG", content_type: "image/png")
+        # `nil` where the storage keeps no content type.
+        assert {:ok, %Fil.Stat{content_type: content_type}} = Fil.stat(source)
+        assert content_type in ["image/png", nil]
+
+        assert {:ok, copy} = Fil.cp(source, Fil.ref(copies, "copy.bin"))
+        assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(copy)
+
+        assert {:ok, stream} = Fil.stream(source)
+        assert {:ok, written} = Fil.write(copies, "written.bin", stream)
+        assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(written)
+
+        assert {:ok, moved} = Fil.rename(source, Fil.ref(copies, "moved.bin"))
+        assert {:ok, %Fil.Stat{content_type: ^content_type}} = Fil.stat(moved)
       end
 
       ## ----------------------------------------------------------------
@@ -1485,11 +1617,12 @@ defmodule Fil.AdapterCase do
         refute Map.has_key?(plain, "if-none-match")
       end
 
-      test "a signed upload says when it expires", %{disk: disk} do
-        assert {:ok, %{method: :put, fields: [], expires_at: expires_at}} =
+      test "a signed upload says when it was signed and when it expires", %{disk: disk} do
+        assert {:ok, %{method: :put, fields: [], signed_at: signed_at, expires_at: expires_at}} =
                  Fil.signed_upload(disk, "a.png", expires_in: 300)
 
-        assert_in_delta DateTime.diff(expires_at, DateTime.utc_now()), 300, 5
+        assert DateTime.diff(expires_at, signed_at) == 300
+        assert DateTime.compare(signed_at, DateTime.utc_now()) != :gt
 
         for {name, value} <- [content_type: "image/png", size: 3, if_exists: :error] do
           assert_raise ArgumentError, ~r/unknown options/, fn ->
@@ -1504,6 +1637,21 @@ defmodule Fil.AdapterCase do
         assert_raise ArgumentError, ~r/expires_in/, fn ->
           Fil.signed_url(disk, "a.txt", expires_in: 7 * 24 * 60 * 60 + 1)
         end
+      end
+
+      test "signed URLs in the same window are the same, and download the file", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "logos/acme.png", "PNG")
+
+        {_start, {first, second}} =
+          Fil.WindowHelper.within(3600, fn ->
+            first = Fil.signed_url!(disk, "logos/acme.png", window: 3600, expires_in: 1800)
+            # Without a window, URLs signed within the same second are the same too.
+            Process.sleep(1100)
+            {first, Fil.signed_url!(disk, "logos/acme.png", window: 3600, expires_in: 1800)}
+          end)
+
+        assert first == second
+        assert {200, _headers, "PNG"} = fil_request(disk, :get, second, [])
       end
 
       test "a signed URL downloads the file", %{disk: disk} do
@@ -1623,6 +1771,27 @@ defmodule Fil.AdapterCase do
         refute Fil.exists?(disk, "../escape.txt")
       end
 
+      test "rejects paths with control characters", %{disk: disk} do
+        assert {:ok, _} = Fil.write(disk, "here.txt", "content")
+
+        for path <- ["a\nb.txt", "a\rb.txt", "a\tb.txt", "a\0b.txt", "a\x7Fb.txt"] do
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.write(disk, path, "nope")
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.read(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.stat(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.rm(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.rm_rf(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.ls(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.cp(disk, "here.txt", path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.rename(disk, "here.txt", path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_url(disk, path)
+          assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_upload(disk, path)
+          refute Fil.exists?(disk, path)
+        end
+
+        assert {:ok, [here]} = Fil.ls(disk, ".")
+        assert here.path == "here.txt"
+      end
+
       test "normalizes paths before the adapter sees them", %{disk: disk} do
         assert {:ok, ref} = Fil.write(disk, "./a//b/../c.txt", "content")
         assert ref.path == "a/c.txt"
@@ -1738,7 +1907,7 @@ defmodule Fil.AdapterCase do
 
       test "a disk is the same storage when built again or with other plugins, and not as another disk", context do
         %{disk: disk, other_disk: other_disk} = context
-        attached = Fil.attach(disk, :noop, fn op, next, _opts -> next.(op) end)
+        attached = Fil.PluginHelper.same_storage(disk)
 
         assert Fil.Disk.same_storage?(disk, fil_disk(context))
         assert Fil.Disk.same_storage?(disk, attached)

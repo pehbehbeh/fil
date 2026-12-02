@@ -54,11 +54,14 @@ defmodule Fil.Plugin.Thumbnails do
               """
             ],
             extensions: [
-              type: {:list, :string},
+              # The keys of `@loaders`, which is defined after the moduledoc.
+              type: {:list, {:in, ~w(.avif .gif .heic .heif .jpeg .jpg .png .tif .tiff .webp)}},
               default: ~w(.jpg .jpeg .png .webp),
               doc: """
               The extensions of images, lowercase with the dot. A path's extension is compared in lowercase, so
-              `photo.JPG` is an image too.
+              `photo.JPG` is an image too. The content has to be in the format of one of them, which libvips tells from
+              the bytes, not the name: an SVG written as `logo.png` is refused before libvips parses it. Other formats,
+              such as SVG and PDF, aren't safe to decode from untrusted content, so their extensions aren't accepted.
               """
             ],
             mode: [
@@ -147,8 +150,8 @@ defmodule Fil.Plugin.Thumbnails do
   The function returns `nil` for a path that gets no variants, and that has to include the variants' own paths, or the
   plugin makes variants of variants. `Fil.rm_rf/1` calls it with the directory and a `nil` format: a path it returns,
   such as `thumbnails/small/cats` in the default layout, is deleted with everything under it, and `nil` deletes nothing
-  more (variants next to their images go with the directory). A path outside the disk root, the root itself or the
-  image's own path raises `ArgumentError`.
+  more (variants next to their images go with the directory). A path outside the disk root, one with a control
+  character, the root itself or the image's own path raises `ArgumentError`.
 
   ## Deletes, copies and renames
 
@@ -169,9 +172,16 @@ defmodule Fil.Plugin.Thumbnails do
   to the whole file per image written at the same time, plus libvips' working memory. `Fil.Plug` limits uploads with
   `:max_body_size`. Every other write stays a stream.
 
-  Attach the plugin first, before plugins that rewrite paths or change content (compression, encryption), so it sees
-  the image as the caller wrote it. Its variant writes still go through those plugins. `Fil.Plugin.ContentType`
-  before it does no harm.
+  Attach `Fil.Plugin.Validation` before this plugin, so Validation's `:max_size` and content types refuse an upload
+  before it's collected and libvips decodes it. In the other order, an upload is read into memory whole and decoded,
+  and only then refused. Attach this plugin before plugins that rewrite paths or change content (compression,
+  encryption), so it sees the image as the caller wrote it. Its variant writes still go through those plugins.
+  `Fil.Plugin.ContentType` before it does no harm. In order:
+
+      disk
+      |> Fil.Plugin.Validation.attach(max_size: 10_000_000, content_types: ["image/*"])
+      |> Fil.Plugin.Thumbnails.attach(variants: [small: [width: 200]])
+      |> MyApp.Encryption.attach()
 
   Two writes to the same path at the same time can leave the variants of one next to the image of the other.
 
@@ -179,7 +189,8 @@ defmodule Fil.Plugin.Thumbnails do
 
     * content libvips can't decode, or encode as a variant, is refused before anything is written, with a
       `Fil.InvalidContentError` whose `:reason` is `{:not_an_image, message}`. The same goes for an image over
-      `:max_pixels`, with `{:too_many_pixels, pixels}`
+      `:max_pixels`, with `{:too_many_pixels, pixels}`, and for content in a format outside `:extensions`, with
+      `{:unsupported_format, format}` (libvips' name of the format, such as `"svg"`)
     * when the image can't be written, no variant is written either
     * when a variant can't be written, the image stays written and the write returns the variant's error, with the
       variant's path. The same goes for a variant that can't be deleted, copied or renamed
@@ -190,14 +201,29 @@ defmodule Fil.Plugin.Thumbnails do
   """
 
   alias Fil.Op
+  alias Vix.Vips.Foreign
   alias Vix.Vips.Image
   alias Vix.Vips.Operation
 
   # Vix is optional, so its modules may be missing when `fil` compiles.
-  @compile {:no_warn_undefined, [Vix.Vips, Image, Operation]}
+  @compile {:no_warn_undefined, [Vix.Vips, Foreign, Image, Operation]}
 
   # libvips' largest image dimension, the height of a box that only the width limits.
   @max_coordinate 10_000_000
+
+  # The libvips loader of each extension `:extensions` may list, as `Vix.Vips.Foreign.find_load_buffer/1` names it.
+  @loaders %{
+    ".jpg" => "VipsForeignLoadJpegBuffer",
+    ".jpeg" => "VipsForeignLoadJpegBuffer",
+    ".png" => "VipsForeignLoadPngBuffer",
+    ".webp" => "VipsForeignLoadWebpBuffer",
+    ".gif" => "VipsForeignLoadNsgifBuffer",
+    ".tif" => "VipsForeignLoadTiffBuffer",
+    ".tiff" => "VipsForeignLoadTiffBuffer",
+    ".avif" => "VipsForeignLoadHeifBuffer",
+    ".heic" => "VipsForeignLoadHeifBuffer",
+    ".heif" => "VipsForeignLoadHeifBuffer"
+  }
 
   @crop %{center: :VIPS_INTERESTING_CENTRE, attention: :VIPS_INTERESTING_ATTENTION}
 
@@ -226,7 +252,7 @@ defmodule Fil.Plugin.Thumbnails do
       #Fil.Ref<memory:thumbnails/square/cats/tom.jpg.webp>
 
   Raises `ArgumentError` when the plugin isn't attached to the disk, `name` isn't one of its variants, the path escapes
-  the disk root, or `:variant_path` gives the path no variant.
+  the disk root or contains a control character, or `:variant_path` gives the path no variant.
   """
   @spec variant(Fil.Ref.t(), atom()) :: Fil.Ref.t()
   def variant(%Fil.Ref{disk: disk, path: path}, name), do: variant(disk, path, name)
@@ -243,8 +269,11 @@ defmodule Fil.Plugin.Thumbnails do
 
     normalized =
       case Fil.Support.Path.normalize(path) do
-        {:ok, normalized} -> normalized
-        {:error, :ebadpath} -> raise ArgumentError, "the path #{inspect(path)} escapes the disk root"
+        {:ok, normalized} ->
+          normalized
+
+        {:error, :ebadpath} ->
+          raise ArgumentError, "the path #{inspect(path)} escapes the disk root or contains a control character"
       end
 
     case variant_path(normalized, name, opts[:variants][name][:format], opts) do
@@ -485,14 +514,14 @@ defmodule Fil.Plugin.Thumbnails do
       _invalid ->
         raise ArgumentError,
               ":variant_path returned #{inspect(result)} for #{inspect(path)} and #{inspect(name)}, expected nil or " <>
-                "a path inside the disk root, other than the root and the image's own path"
+                "a valid path inside the disk root, other than the root and the image's own path"
     end
   end
 
   # Makes every variant in memory before anything is written, as `{name, ref, binary}`.
   defp thumbnails(content, %Fil.Ref{} = original, variants, opts) do
     result =
-      with :ok <- check_pixels(content, opts[:max_pixels]) do
+      with :ok <- check_header(content, opts) do
         Enum.reduce_while(variants, {:ok, []}, &resize(&1, &2, content, opts))
       end
 
@@ -509,15 +538,33 @@ defmodule Fil.Plugin.Thumbnails do
     end
   end
 
-  # Only reads the header, so a huge image is refused before it's decoded.
-  defp check_pixels(content, max_pixels) do
-    case Image.new_from_buffer(content) do
-      {:ok, image} ->
-        pixels = Image.width(image) * Image.height(image)
-        if pixels > max_pixels, do: {:error, {:too_many_pixels, pixels}}, else: :ok
+  # libvips picks the loader from the bytes, whatever the name says, and some of its loaders (SVG, PDF) aren't safe for
+  # untrusted content. Opening the image runs the loader's header step, which parses a whole SVG, so the loader is
+  # checked first by sniffing the bytes (with Vix's private `Foreign`, Vix has no public function for it). Then only
+  # the header is read, so a huge image is refused before it's decoded.
+  defp check_header(content, opts) do
+    with {:ok, loader} <- Foreign.find_load_buffer(content),
+         :ok <- check_loader(loader, opts[:extensions]),
+         {:ok, image} <- Image.new_from_buffer(content) do
+      pixels = Image.width(image) * Image.height(image)
+      if pixels > opts[:max_pixels], do: {:error, {:too_many_pixels, pixels}}, else: :ok
+    else
+      {:error, {:unsupported_format, _format}} = error -> error
+      {:error, message} -> not_an_image(message)
+    end
+  end
 
-      {:error, message} ->
-        not_an_image(message)
+  defp check_loader(loader, extensions) do
+    if Enum.any?(extensions, &(@loaders[&1] == loader)) do
+      :ok
+    else
+      format =
+        loader
+        |> String.replace_prefix("VipsForeignLoad", "")
+        |> String.replace_suffix("Buffer", "")
+        |> String.downcase()
+
+      {:error, {:unsupported_format, format}}
     end
   end
 
@@ -547,14 +594,14 @@ defmodule Fil.Plugin.Thumbnails do
   end
 
   # The options of the plugin on `disk`, validated again, because entries from config weren't.
-  defp opts!(%Fil.Disk{plugins: plugins} = disk) do
-    case List.keyfind(plugins, __MODULE__, 0) do
-      {__MODULE__, _callback, opts} ->
-        vix!()
-        validate!(opts)
-
+  defp opts!(%Fil.Disk{} = disk) do
+    case Fil.Disk.plugin_opts(disk, __MODULE__) do
       nil ->
         raise ArgumentError, "Fil.Plugin.Thumbnails isn't attached to #{inspect(disk)}"
+
+      opts ->
+        vix!()
+        validate!(opts)
     end
   end
 

@@ -46,6 +46,9 @@ if Code.ensure_loaded?(Plug) do
                 doc: """
                 The path to serve under, e.g. `"/storage/uploads"`. Requests outside it pass through untouched, which is
                 how the plug sits in an endpoint. Without it, the plug serves every request it gets, as with `forward`.
+                It may be percent-encoded or not (`"/my files"` and `"/my%20files"` are the same path), and a request
+                matches it in any encoding. The `:base_url` of `Fil.Plugin.URL` has to be percent-encoded, because the
+                signature covers the path as the request sends it.
                 """
               ],
               public: [
@@ -214,16 +217,17 @@ if Code.ensure_loaded?(Plug) do
     a script (the sandbox only applies to documents). The default `attachment` doesn't have that problem. To send a type
     as it's stored, without a sandbox, leave it out of `:active_types`.
 
-    The type is the one stored with the file. On S3, Azure and memory disks, an upload through the plug stores the
-    request's `content-type`, so the client picks it, and so does a direct upload from `Fil.signed_upload/3` without
-    `content_type:`, unless the disk checks it with `Fil.Plugin.Validation`. A local disk stores no type, so it comes
-    from the extension.
+    The type is the one stored with the file, and a local disk stores none, so it comes from the extension. An upload
+    through the plug stores the request's `content-type`, so the client picks it, unless the disk checks it with
+    `Fil.Plugin.Validation`.
 
-    URLs that S3 and Azure sign themselves go to the storage, not through the plug. Sign downloads of files you don't
-    trust with `disposition: :attachment` there, or store them with a type that browsers don't run. The attachment
-    only covers that one URL: the file still comes from the bucket's domain, and any other URL to it shows the HTML.
-    That matters when the bucket is on a subdomain of your application and shares its cookies, so give such a bucket a
-    domain of its own.
+    A signed download goes out with Plug's default `cache-control: max-age=0, private, must-revalidate`, even when your
+    application set another, so a shared cache or CDN doesn't keep it and serve it without a signature. With
+    `public: true`, the plug keeps the `cache-control` your application set, and so does `send_file/3`.
+
+    URLs that S3 and Azure sign themselves go to the storage, not through the plug, so none of this applies to them.
+    See Files a browser runs on [S3](Fil.Adapter.S3.html#module-files-a-browser-runs) and
+    [Azure Blob](Fil.Adapter.AzureBlob.html#module-files-a-browser-runs) for what to do instead.
     """
 
     @behaviour Plug
@@ -264,7 +268,13 @@ if Code.ensure_loaded?(Plug) do
     def init(opts) do
       opts = NimbleOptions.validate!(opts, @schema)
 
-      Keyword.update(opts, :at, [], &String.split(&1, "/", trim: true))
+      Keyword.update(opts, :at, [], &mount_path/1)
+    end
+
+    defp mount_path(at) do
+      at
+      |> String.split("/", trim: true)
+      |> Enum.map(&decode_segment/1)
     end
 
     @impl Plug
@@ -273,7 +283,7 @@ if Code.ensure_loaded?(Plug) do
 
       # Only disks that sign with `Fil.Plugin.URL` have a secret. Requests for any other disk (an S3 disk in production,
       # for example) pass through unless the plug is public, so the plug can stay in the endpoint in every environment.
-      with true <- Enum.take(conn.path_info, length(at)) == at,
+      with true <- mounted?(conn.path_info, at),
            disk = Fil.Disk.resolve(opts[:disk]),
            secret = Fil.Plugin.URL.secret(disk),
            true <- opts[:public] or secret != nil do
@@ -286,6 +296,24 @@ if Code.ensure_loaded?(Plug) do
       else
         _outside_or_not_served -> conn
       end
+    end
+
+    # `path_info` keeps the percent-encoding of the request, and `at` is decoded.
+    defp mounted?(path_info, at) do
+      segments =
+        path_info
+        |> Enum.take(length(at))
+        |> Enum.map(&decode_segment/1)
+
+      segments == at
+    end
+
+    # A segment that isn't valid percent-encoding (`"100%"`) is compared as it's written, in `at` and in the request
+    # alike, whether this Elixir version's `URI.decode/1` keeps the `%` or raises on it.
+    defp decode_segment(segment) do
+      URI.decode(segment)
+    rescue
+      ArgumentError -> segment
     end
 
     @doc """
@@ -379,8 +407,6 @@ if Code.ensure_loaded?(Plug) do
     end
 
     defp handle(conn, disk, secret, opts) do
-      conn = fetch_query_params(conn)
-
       with {:ok, method} <- method(conn),
            {:ok, signed} <- authorize(conn, method, secret, opts[:public]),
            :ok <- check_upload(conn, method, signed) do
@@ -401,7 +427,8 @@ if Code.ensure_loaded?(Plug) do
 
     # Returns the parameters the URL was signed with. A public download needs no signature, but only a valid one can set
     # the disposition, so nobody can make a link that serves the disk's files under another name. A verified query has
-    # each parameter at most once, and only strings.
+    # each parameter at most once, and only strings. It's decoded as flat as it was signed: Plug's `query_params` would
+    # nest `size[w]` into `size`.
     defp authorize(conn, :get, secret, true) do
       with {:error, _reason} <- authorize(conn, :get, secret, false), do: {:ok, %{}}
     end
@@ -410,7 +437,12 @@ if Code.ensure_loaded?(Plug) do
 
     defp authorize(conn, method, secret, _public?) do
       with :ok <- Fil.Plugin.URL.verify(secret, method, conn.request_path, conn.query_string) do
-        {:ok, conn.query_params}
+        signed =
+          conn.query_string
+          |> URI.query_decoder()
+          |> Map.new()
+
+        {:ok, signed}
       end
     end
 
@@ -434,10 +466,14 @@ if Code.ensure_loaded?(Plug) do
     defp method(_conn), do: {:error, :method_not_allowed}
 
     # A signed URL's disposition is already the header value. A failed stat or stream is answered here, because nothing
-    # has been sent yet.
+    # has been sent yet. A shared cache that keys without the query string, or keeps a response past `expires`, would
+    # serve a signed download without a signature, so it gets Plug's default `cache-control` again.
     defp serve(conn, :get, disk, path, signed, opts) do
       headers = for disposition <- List.wrap(signed["disposition"]), do: {"content-disposition", disposition}
       response = %{content_type: nil, headers: headers, active_types: opts[:active_types]}
+
+      conn =
+        if opts[:public], do: conn, else: put_resp_header(conn, "cache-control", "max-age=0, private, must-revalidate")
 
       case send_download(conn, Fil.ref(disk, path), response) do
         {:ok, conn} -> conn

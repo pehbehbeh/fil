@@ -46,9 +46,11 @@ defmodule Fil.InvalidPathError do
   @moduledoc """
   The path can't be used here. Use another path.
 
-  `Fil` returns it with `reason: :ebadpath` for a path that escapes the disk root, before any adapter or plugin sees
-  it. Adapters return it for a file operation on a directory (`:eisdir`), a path under a file (`:enotdir`), a name
-  that's too long and a symlink loop, where the storage tells these apart. `Fil.Plug` answers it with a `404`.
+  `Fil` returns it with `reason: :ebadpath` for a path that escapes the disk root or contains a control character,
+  before any adapter or plugin sees it, and with `reason: :eisdir` for the disk root used as a file (a read, a write, a
+  delete, a copy or a move, or a URL), before the adapter sees it. Adapters return it for a file operation on a
+  directory (`:eisdir`), a path under a file (`:enotdir`), a name that's too long and a symlink loop, where the storage
+  tells these apart. `Fil.Plug` answers it with a `404`.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> {:error, %Fil.InvalidPathError{} = error} = Fil.read(disk, "../escape.txt")
@@ -144,8 +146,10 @@ defmodule Fil.ConflictError do
   `Fil.Adapter.Local` and `Fil.Adapter.Memory` return it with `reason: :source_changed` for a move with
   `if_exists: :error` whose source a write replaced while it was moved (`Fil.Adapter.S3` can't check that). S3 returns
   it with `reason: "NoSuchUpload"` for an upload in parts that something else aborted while it ran, such as a lifecycle
-  rule. Retrying can help, as with `Fil.UnavailableError`, because the next attempt reads the file as it is then, or
-  starts a new upload.
+  rule, and with `reason: :source_changed` for a copy over 5 GiB whose source changed while its parts were copied.
+  Azure returns it with `reason: "InvalidBlockList"` for an upload in blocks whose blocks a write to the same path
+  discarded before the upload committed them. Retrying can help, as with `Fil.UnavailableError`, because the next
+  attempt reads the file as it is then, or starts a new upload.
   """
 
   defexception [:op, :path, :disk, :reason]
@@ -230,10 +234,12 @@ defmodule Fil.UnavailableError do
   @moduledoc """
   The storage didn't answer, or asked to wait. Try again later.
 
-  Adapters return it for a timeout, a closed connection, a server error, throttling and too many open files. It's one of
-  the two errors where retrying may help, with `Fil.ConflictError`. `Fil` doesn't retry (for now), because only the
-  caller knows whether a failed mutation is safe to repeat. The one exception is a part of an S3 upload in parts, which
-  is sent once more, a second later: nobody sees it before the upload completes.
+  Adapters return it for a timeout, a closed connection, a server error, throttling and too many open files. A stream
+  from S3 or Azure Blob that isn't read for `:stream_idle_timeout` raises it with `reason: :idle_timeout`, because it
+  gave its connection back to the pool. It's one of the two errors where retrying may help, with `Fil.ConflictError`.
+  `Fil` doesn't retry (for now), because only the caller knows whether a failed mutation is safe to repeat. The one
+  exception is a part of an S3 upload in parts, which is sent once more, a second later: nobody sees it before the
+  upload completes.
   """
 
   defexception [:op, :path, :disk, :reason]

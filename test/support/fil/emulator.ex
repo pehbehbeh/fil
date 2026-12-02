@@ -125,24 +125,34 @@ defmodule Fil.Emulator do
   ## Buckets
   ## ------------------------------------------------------------------
 
-  # A bucket we already own answers 409 `BucketAlreadyOwnedByYou` outside us-east-1 and counts as created. Any other
-  # 409 fails the setup with its code: `OperationAborted` (the bucket was deleted a moment ago) or `BucketAlreadyExists`
-  # (someone else's bucket) would otherwise show up later as a confusing `NoSuchBucket`.
   @spec create_s3_bucket(String.t()) :: :ok | {:error, term()}
-  def create_s3_bucket(bucket), do: s3_request(:put, "/" <> bucket, [200, {409, "BucketAlreadyOwnedByYou"}])
+  def create_s3_bucket(bucket) do
+    with {:ok, _disk} <-
+           bucket
+           |> s3_disk()
+           |> Fil.Adapter.S3.create_bucket(),
+         do: :ok
+  end
 
   # S3 and RustFS refuse to delete a bucket that isn't empty, so the objects go first. A bucket that doesn't exist
   # counts as deleted, but a 409 (`BucketNotEmpty`) doesn't: it means `Fil.rm_rf/2` left something behind. Multipart
   # uploads a test left behind are aborted too (RustFS 1.0.0 deletes a bucket with uploads, but they cost on AWS).
   @spec delete_s3_bucket(String.t()) :: :ok | {:error, term()}
   def delete_s3_bucket(bucket) do
-    disk = Fil.disk([adapter: Fil.Adapter.S3, bucket: bucket, endpoint: url(:s3), path_style: true] ++ s3_credentials())
+    result =
+      bucket
+      |> s3_disk()
+      |> Fil.rm_rf(".")
 
-    case Fil.rm_rf(disk, ".") do
+    case result do
       {:ok, _count} -> abort_s3_uploads_and_delete(bucket)
       {:error, %Fil.ConfigurationError{reason: "NoSuchBucket"}} -> :ok
       {:error, error} -> {:error, error}
     end
+  end
+
+  defp s3_disk(bucket) do
+    Fil.disk([adapter: Fil.Adapter.S3, bucket: bucket, endpoint: url(:s3), path_style: true] ++ s3_credentials())
   end
 
   defp abort_s3_uploads_and_delete(bucket) do
@@ -226,21 +236,23 @@ defmodule Fil.Emulator do
 
   @spec create_azure_container(String.t()) :: :ok | {:error, term()}
   def create_azure_container(container) do
-    :put
-    |> send_azure_request(container)
-    |> accept([201])
+    with {:ok, _disk} <-
+           container
+           |> azure_disk()
+           |> Fil.Adapter.AzureBlob.create_container(),
+         do: :ok
   end
 
   # Azure deletes a container with its blobs, so the blobs don't have to go first. `Fil.rm_rf/2` still runs, so a
   # suite that leaves something behind it can't remove fails here.
   @spec delete_azure_container(String.t()) :: :ok | {:error, term()}
   def delete_azure_container(container) do
-    disk =
-      Fil.disk(
-        [adapter: Fil.Adapter.AzureBlob, container: container, endpoint: url(:azure_blob)] ++ azure_blob_credentials()
-      )
+    result =
+      container
+      |> azure_disk()
+      |> Fil.rm_rf(".")
 
-    case Fil.rm_rf(disk, ".") do
+    case result do
       {:ok, _count} ->
         :delete
         |> send_azure_request(container)
@@ -252,6 +264,12 @@ defmodule Fil.Emulator do
       {:error, error} ->
         {:error, error}
     end
+  end
+
+  defp azure_disk(container) do
+    Fil.disk(
+      [adapter: Fil.Adapter.AzureBlob, container: container, endpoint: url(:azure_blob)] ++ azure_blob_credentials()
+    )
   end
 
   defp send_azure_request(method, container) do

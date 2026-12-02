@@ -418,6 +418,19 @@ defmodule Fil.TelemetryTest do
       assert [:read, :write, :rm, :rename] = Enum.map(stops(), fn {_measurements, metadata} -> metadata.op end)
     end
 
+    test "a rename off a read-only disk is refused without nested operations", %{disk: disk, other: other} do
+      disk = Fil.Plugin.ReadOnly.attach(disk)
+
+      assert {:error, _} = Fil.rename(disk, "a.txt", Fil.ref(other, "b.txt"))
+
+      assert [
+               {[:fil, :op, :start], _, %{op: :rename, path: "a.txt", dest: "b.txt", dest_disk: ^other}},
+               {[:fil, :op, :stop], _, %{op: :rename, error: error}}
+             ] = TelemetryHelper.events()
+
+      assert error == %Fil.AccessDeniedError{op: :rename, path: "a.txt", disk: disk, reason: :read_only}
+    end
+
     test "an error names the call", %{disk: disk, other: other} do
       assert {:error, %Fil.NotFoundError{}} = Fil.cp(disk, "nope.txt", Fil.ref(other, "b.txt"))
 
@@ -427,7 +440,9 @@ defmodule Fil.TelemetryTest do
 
   describe "privacy" do
     test "neither content nor signed URLs are in the events", %{disk: disk} do
-      disk = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      disk =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+
       marker = "content-#{System.unique_integer([:positive])}"
 
       assert {:ok, _} = Fil.write(disk, "a.txt", marker)

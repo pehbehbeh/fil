@@ -13,8 +13,8 @@ defmodule Fil.Adapter do
       adapters don't have to. Errors are `Fil`'s error structs (see [Errors](#module-errors)), and `Fil` fills in the
       operation and the path.
     * Paths arrive normalized and jailed. `Fil` has already resolved `.` and `..`, collapsed repeated `/` and rejected
-      escapes, and `"."` means the disk root. Adapters may check again (`Fil.Adapter.Local` does), but they don't need
-      to parse paths defensively.
+      escapes and control characters, and `"."` means the disk root. Adapters may check again (`Fil.Adapter.Local`
+      does), but they don't need to parse paths defensively.
 
   ## Contract
 
@@ -34,19 +34,33 @@ defmodule Fil.Adapter do
   | `c:rm_rf/3` results | `{:ok, removed_paths}`, directories included | `{:ok, count}` of removed files |
   | `c:rm_rf/3` on `"reports"` | the directory `reports` | `reports` and all of `reports/`, not `reports.txt` |
   | paths | relative to the working directory, or absolute | relative to the disk root, never above it |
+  | control characters in a path | allowed, except NUL | `{:error, %Fil.InvalidPathError{}}` |
 
   An exclusive write is `File.write/3` with `[:exclusive]`, and `c:write/4` with `if_exists: :error`. An exclusive copy
   or move is `c:cp/4` or `c:rename/4` with `if_exists: :error`. It fails with the destination's path and leaves both
   files as they were.
 
-  A copy or a move onto its own path leaves the file where it is, and fails with `Fil.AlreadyExistsError` when the call
-  is exclusive. A copy keeps the content type, where the storage keeps one.
+  The disk root `"."` is a directory. `Fil` refuses it as a file, for a read, a write, `c:rm/3`, either side of
+  `c:cp/4` and `c:rename/4`, and URLs, with `Fil.InvalidPathError` (`:eisdir`), so an adapter never gets it there. On
+  an object store, its name is the bucket's or the prefix's own.
+
+  `c:cp/4` and `c:rename/4` always get two different paths. `Fil` answers a copy or a move onto its own path with
+  `c:stat/3`, also from another disk of the same storage or with the same `c:location/2`: the file stays where it is, an
+  exclusive call fails with `Fil.AlreadyExistsError`, and a missing file or a directory fails with `Fil.NotFoundError`.
+  A copy keeps the content type, where the storage keeps one. Across disks, it comes with the stream from `c:stream/3`.
 
   The `:etag` that `c:stat/3` returns changes when a write changes the size of the file. A weak etag may miss other
   changes. What an adapter's etag covers is under Operations on the adapter's page.
 
   Where an adapter returns `:ok`, the `Fil` function returns `{:ok, %Fil.Ref{}}`, and `Fil.ls/2` turns the pairs
   into refs.
+
+  The control characters are `0x00` to `0x1F` and `0x7F`. A newline in a path would break storage that signs
+  newline-separated fields, such as Azure's SAS, so `Fil` refuses them on every adapter. An adapter lists names that
+  other programs stored with one as they are, and `Fil` leaves them out of `Fil.ls/2` and `Fil.wildcard/2`, because no
+  call could use them. The same goes for names that aren't normalized paths, such as the keys `dir//x` or `/lead` on an
+  object store: a ref to one would name another file. An adapter lists a prefix without its last `/` only, so `dir//`
+  stays `dir/` and is left out.
 
   Options that `File` has no equivalent for:
 
@@ -88,7 +102,8 @@ defmodule Fil.Adapter do
       `Fil.Adapter.Local`, `"NoSuchKey"` from `Fil.Adapter.S3`). `nil` only when a plugin built the error
 
   `Fil` returns two of them itself: `Fil.InvalidPathError` with `reason: :ebadpath` for a path that escapes the disk
-  root, and `Fil.UnsupportedError` with `reason: :no_callback` for a URL on an adapter without that callback.
+  root or contains a control character, and `Fil.UnsupportedError` with `reason: :no_callback` for a URL on an adapter
+  without that callback.
 
   An adapter returns the struct with `:reason` set and leaves `:op`, `:path` and `:disk` `nil`: `Fil` fills in
   those that are still `nil`. An adapter that fails on the destination of a `c:cp/4` or `c:rename/4` sets `:path` to
@@ -125,9 +140,11 @@ defmodule Fil.Adapter do
 
   Optional. Without it, `Fil.stream/3` calls `c:read/3` and streams the file as one chunk.
 
-  Returns `{:ok, stream, size}` when the check found the size of the file, `{:ok, stream}` otherwise. `Fil.write/4`
-  passes the size on when the stream is written, to another disk or in a copy across disks, so storage that needs the
-  size before the content (S3) can stream it too.
+  Returns `{:ok, stream, stat}` with a `Fil.Stat` of what the check found, `nil` in each field it didn't, or
+  `{:ok, stream}` when it found nothing. `:size` is the size of the stream (of the range, when the call asked for one),
+  and `:content_type` the stored one. `Fil.write/4` passes both on when the stream is written, to another disk or in a
+  copy across disks: the size so that storage that needs it before the content (S3) can stream it too, and the content
+  type so that the copy keeps it, unless the call gives its own `content_type:`.
 
   The stream is lazy: it reads the file only when it's enumerated, and again each time it is, in whatever process
   enumerates it. It yields binaries of any size and raises an error struct when reading fails (`Fil` fills in its
@@ -135,7 +152,7 @@ defmodule Fil.Adapter do
   at the latest after the last chunk.
   """
   @callback stream(state(), path(), opts()) ::
-              {:ok, Enumerable.t()} | {:ok, Enumerable.t(), non_neg_integer()} | error()
+              {:ok, Enumerable.t()} | {:ok, Enumerable.t(), Stat.t()} | error()
 
   @doc """
   Writes `content`, creating parent directories as needed.
@@ -143,7 +160,9 @@ defmodule Fil.Adapter do
   `content` is iodata, or a stream of non-empty binaries. `Fil` checks a stream against the `:size` option while the
   adapter reads it, when the caller gave one or `Fil.write/4` found one. If the stream raises, at any point and also
   after its last chunk, the adapter lets the error propagate and writes nothing: the destination keeps what it had
-  before. That's how a plugin refuses content while it's written (`Fil.Op.scan_content/4`).
+  before. That's how a plugin refuses content while it's written (`Fil.Op.scan_content/4`). `Fil` reads a
+  stream with `size: 0` to its end before it calls the adapter and passes `""` instead, so a plugin that refuses empty
+  content leaves the destination as it was.
   """
   @callback write(state(), path(), iodata() | Enumerable.t(), opts()) :: :ok | error()
 
@@ -212,11 +231,12 @@ defmodule Fil.Adapter do
   Optional. Adapters whose storage can't sign URLs leave it out, and `Fil.signed_url/2` then returns a
   `Fil.UnsupportedError`. `Fil.Plugin.URL` signs URLs for those disks, and `Fil.Plug` serves them.
 
-  `opts` has `:expires_in` and `:query` as `Fil.signed_url/3` validated them, and with `disposition:`, `:disposition`
-  as the finished `content-disposition` header value. The storage has to send that header with the download, and the
-  URL's signature has to cover it and the `:query` parameters. A request with another path, method or parameter than
-  the URL was signed for gets a status in the 4xx range. A storage that can't sign `:query` returns a
-  `Fil.UnsupportedError` when there is one.
+  `opts` has `:signed_at` and `:expires_at` (both a `DateTime`, at most 7 days apart), `:query` as `Fil.signed_url/3`
+  validated it, and with `disposition:`, `:disposition` as the finished `content-disposition` header value. The URL
+  works until `:expires_at`, and is the same for the same options, so the adapter doesn't read the clock. The storage
+  has to send the disposition header with the download, and the URL's signature has to cover it and the `:query`
+  parameters. A request with another path, method or parameter than the URL was signed for gets a status in the 4xx
+  range. A storage that can't sign `:query` returns a `Fil.UnsupportedError` when there is one.
   """
   @callback signed_url(state(), path(), opts()) :: {:ok, String.t()} | error()
 
@@ -226,12 +246,14 @@ defmodule Fil.Adapter do
   Optional, like `c:signed_url/3`: without it, `Fil.signed_upload/2` returns a `Fil.UnsupportedError`, and
   `Fil.Plugin.URL` signs uploads for the disk instead.
 
-  `opts` has `:expires_in` and `:query`, as for `c:signed_url/3`, and may have `:content_type`, `:size` and
-  `:if_exists`. The result is a `PUT` with the file as the body, or a `POST` with form fields before it. Its headers are
-  the ones the client has to send: `content-type` for `:content_type`, `if-none-match: *` for `if_exists: :error`, and
-  any the storage needs. `:expires_at` is when the URL stops working. The storage refuses an upload with another
-  `content-type` or `content-length` where it can (see `c:binds_uploads?/1`), and with `if_exists: :error` one that
-  finds a file at the path. A request with another path or method, or a changed parameter, writes nothing.
+  `opts` has `:signed_at` and `:expires_at` (both a `DateTime`, at most 7 days apart) as for `c:signed_url/3`, so the
+  adapter doesn't read the clock, `:query` as for `c:signed_url/3`, and may have `:content_type`, `:size` and
+  `:if_exists`. The result is a `PUT` with the file as the body, or a `POST` with form fields before it. Its headers
+  are the ones the client has to send: `content-type` for `:content_type`, `if-none-match: *` for `if_exists: :error`,
+  and any the storage needs. Its `:signed_at` and `:expires_at` are the ones from `opts`, `:expires_in` apart.
+  The storage refuses an upload with another `content-type` or `content-length` where it can (see
+  `c:binds_uploads?/1`), and with `if_exists: :error` one that finds a file at the path. A request with another path
+  or method, or a changed parameter, writes nothing.
   """
   @callback signed_upload(state(), path(), opts()) :: {:ok, Fil.signed_upload()} | error()
 
@@ -245,6 +267,15 @@ defmodule Fil.Adapter do
   @callback binds_uploads?(state()) :: boolean()
 
   @doc """
+  Whether the storage refuses every change, such as `Fil.Adapter.Zip`.
+
+  Optional, and `false` without it. A move to another disk copies the file and then deletes it here, so `Fil.rename/2`
+  refuses a move off a read-only disk before the copy, with the `Fil.AccessDeniedError` and `reason: :read_only` that
+  the delete would return.
+  """
+  @callback read_only?(state()) :: boolean()
+
+  @doc """
   Returns the address of the files: what decides which file a path names, such as the root directory, or the bucket and
   prefix.
 
@@ -254,5 +285,25 @@ defmodule Fil.Adapter do
   """
   @callback address(state()) :: term()
 
-  @optional_callbacks stream: 3, url: 3, signed_url: 3, signed_upload: 3, binds_uploads?: 1, address: 1
+  @doc """
+  Returns the location of the file at `path`: a term that's equal for two disks of the adapter exactly when they name
+  the same stored file, such as the full path on the filesystem, or the endpoint, bucket and full key. The file doesn't
+  have to exist.
+
+  Optional, but an adapter whose disks can have overlapping roots implements it. A copy or a move between two disks of
+  the adapter whose locations are equal is one onto its own path (see the [contract](#module-contract)), so the file
+  stays where it is instead of being copied onto itself and then deleted. Without this callback, only the same path on
+  the same storage (`Fil.Disk.same_storage?/2`) counts as the same file. It must not raise: `Fil` calls it before the
+  copy or the move, outside the operation.
+  """
+  @callback location(state(), path()) :: term()
+
+  @optional_callbacks stream: 3,
+                      url: 3,
+                      signed_url: 3,
+                      signed_upload: 3,
+                      binds_uploads?: 1,
+                      read_only?: 1,
+                      address: 1,
+                      location: 2
 end

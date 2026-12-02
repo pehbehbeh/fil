@@ -3,15 +3,15 @@ defmodule Fil.Support.DiskOptionTest do
 
   use ExUnit.Case, async: true
 
-  @schema_all NimbleOptions.new!(disk: [type: DiskOption.type([:disk, :fun, :mfa])])
+  @schema_all NimbleOptions.new!(disk: [type: DiskOption.type([:disk, :remote_fun, :mfa])])
   @schema_compiled NimbleOptions.new!(disk: [type: DiskOption.type([:remote_fun, :mfa])])
 
   def uploads, do: Fil.disk(adapter: Fil.Adapter.Memory)
 
-  test "accepts a disk, a function and an MFA" do
+  test "accepts a disk, a capture and an MFA" do
     disk = uploads()
 
-    for value <- [disk, fn -> disk end, &__MODULE__.uploads/0, {__MODULE__, :uploads, []}] do
+    for value <- [disk, &__MODULE__.uploads/0, {__MODULE__, :uploads, []}] do
       assert {:ok, [disk: ^value]} = NimbleOptions.validate([disk: value], @schema_all)
     end
   end
@@ -36,19 +36,21 @@ defmodule Fil.Support.DiskOptionTest do
   test "refuses functions of another arity and anything else" do
     for value <- [fn _path -> uploads() end, :uploads, {__MODULE__, "uploads", []}, "uploads"] do
       assert {:error, error} = NimbleOptions.validate([disk: value], @schema_all)
-      assert Exception.message(error) =~ "expected a `Fil.Disk`, or a 0-arity function or `{module, function, args}`"
+
+      assert Exception.message(error) =~
+               "expected a `Fil.Disk`, or a capture of a named 0-arity function or `{module, function, args}`"
     end
   end
 
   test "documents the forms it allows" do
-    assert DiskOption.doc([:disk, :fun, :mfa]) =~
-             "A `Fil.Disk`, or a 0-arity function or `{module, function, args}` that returns one. A function is called"
+    assert DiskOption.doc([:disk, :remote_fun, :mfa]) =~
+             "A `Fil.Disk`, or a capture of a named 0-arity function or `{module, function, args}` that returns one."
 
     assert DiskOption.doc([:remote_fun, :mfa]) =~
              "A capture of a named 0-arity function or `{module, function, args}` that returns a `Fil.Disk`."
   end
 
   test "raises for an unknown form" do
-    assert_raise ArgumentError, fn -> DiskOption.type([:disk, :registry]) end
+    assert_raise ArgumentError, fn -> DiskOption.type([:disk, :fun]) end
   end
 end

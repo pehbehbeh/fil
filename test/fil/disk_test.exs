@@ -15,7 +15,7 @@ defmodule Fil.DiskTest do
           signed_upload: [expires_in: 600, if_exists: :error]
         ]
         |> Fil.disk()
-        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "secret")
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       {:ok, disk: disk}
     end
@@ -56,8 +56,31 @@ defmodule Fil.DiskTest do
       refute Map.has_key?(query, "disposition")
     end
 
+    test "set a window, which signed_at: in a call replaces" do
+      disk =
+        [adapter: Fil.Adapter.Memory, signed_url: [window: 3600, expires_in: 1800]]
+        |> Fil.disk()
+        |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+
+      {window_start, windowed} = Fil.WindowHelper.within(3600, fn -> signed_query(disk, "logo.png") end)
+      signed_at = System.os_time(:second) - 60
+      signed_at_time = DateTime.from_unix!(signed_at)
+      with_signed_at = signed_query(disk, "logo.png", signed_at: signed_at_time)
+
+      assert String.to_integer(windowed["expires"]) == window_start + 3600 + 1800
+      assert String.to_integer(with_signed_at["expires"]) == signed_at + 1800
+    end
+
     test "raise on options a disk can't set" do
-      for signed_url <- [[if_exists: :error], [disposition: {:attachment, "a.pdf"}], [query: []], [expires_in: 0]] do
+      signed_at = DateTime.utc_now()
+
+      for signed_url <- [
+            [if_exists: :error],
+            [disposition: {:attachment, "a.pdf"}],
+            [query: []],
+            [expires_in: 0],
+            [signed_at: signed_at]
+          ] do
         assert_raise ArgumentError, ~r/signed_url/, fn ->
           Fil.disk(adapter: Fil.Adapter.Memory, signed_url: signed_url)
         end
@@ -83,6 +106,41 @@ defmodule Fil.DiskTest do
       local = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
 
       refute Fil.Disk.same_storage?(local, Fil.disk(adapter: Fil.Adapter.Memory, root: "/tmp/fil"))
+    end
+  end
+
+  describe "upload_binding/1" do
+    test "is :fil_plug when Fil.Plugin.URL has a secret, under any name and over a binding storage" do
+      local = Fil.disk(adapter: Fil.Adapter.Local, root: "/tmp/fil")
+
+      assert local
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+             |> Fil.Disk.upload_binding() == :fil_plug
+
+      assert local
+             |> Fil.attach(:signer, {Fil.Plugin.URL, :call},
+               base_url: "http://localhost/storage",
+               secret: "test-secret-of-at-least-32-bytes"
+             )
+             |> Fil.Disk.upload_binding() == :fil_plug
+
+      assert s3_disk()
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+             |> Fil.Disk.upload_binding() == :fil_plug
+    end
+
+    test "is :storage when the adapter binds uploads" do
+      assert Fil.Disk.upload_binding(s3_disk()) == :storage
+    end
+
+    test "is :none when nothing binds uploads" do
+      disk = Fil.disk(adapter: Fil.Adapter.AzureBlob, account: "acct", container: "c")
+
+      assert Fil.Disk.upload_binding(disk) == :none
+
+      assert disk
+             |> Fil.Plugin.URL.attach(base_url: "http://localhost/storage")
+             |> Fil.Disk.upload_binding() == :none
     end
   end
 
@@ -129,4 +187,6 @@ defmodule Fil.DiskTest do
     expires = System.os_time(:second) + expires_in
     (expires - 10)..expires
   end
+
+  defp s3_disk, do: Fil.disk(adapter: Fil.Adapter.S3, bucket: "b", access_key_id: "AKID", secret_access_key: "secret")
 end

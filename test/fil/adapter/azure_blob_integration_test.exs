@@ -30,14 +30,18 @@ defmodule Fil.Adapter.AzureBlobIntegrationTest do
     {:ok, container: container}
   end
 
+  def fil_disk(context), do: disk(context, root(context))
+
+  def fil_nested_disk(context), do: disk(context, root(context) <> "/nested")
+
   # The smallest block size, so the conformance suite's large streams (`Fil.AdapterCase.large/0`) are uploaded in
   # blocks.
-  def fil_disk(%{container: container} = context) do
+  defp disk(%{container: container}, root) do
     Fil.disk(
       [
         adapter: AzureBlob,
         container: container,
-        root: root(context),
+        root: root,
         endpoint: Emulator.url(:azure_blob),
         block_size: 1_048_576
       ] ++ Emulator.azure_blob_credentials()
@@ -84,6 +88,38 @@ defmodule Fil.Adapter.AzureBlobIntegrationTest do
       assert {:ok, _} = Fil.cp(sas_disk, "a b/ü.txt", "copy.txt")
       assert Fil.read(disk, "copy.txt") == {:ok, "content"}
       assert {:error, %Fil.UnsupportedError{reason: :missing_credentials}} = Fil.signed_url(sas_disk, "copy.txt")
+    end
+  end
+
+  describe "rm_rf/2" do
+    test "removes a blob named like the directory and the directory, not a sibling", %{disk: disk} do
+      for path <- ["trash", "trash-1", "trash/a.txt"], do: Fil.write!(disk, path, path)
+
+      assert Fil.rm_rf(disk, "trash") == {:ok, 2}
+      assert {:ok, [sibling]} = Fil.ls(disk, ".", recursive: true)
+      assert sibling.path == "trash-1"
+    end
+  end
+
+  describe "create_container/2" do
+    test "creates a container anyone can read blobs from, and leaves it alone the second time" do
+      container = Emulator.unique_name("fil-create")
+      on_exit(fn -> Emulator.delete_azure_container(container) end)
+
+      disk =
+        Fil.disk(
+          [adapter: AzureBlob, container: container, endpoint: Emulator.url(:azure_blob)] ++
+            Emulator.azure_blob_credentials()
+        )
+
+      assert AzureBlob.create_container!(disk, public_access: :blob) == disk
+      assert {:ok, ^disk} = AzureBlob.create_container(disk)
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+
+      {:ok, url} = Fil.url(disk, "a.txt")
+      assert {:ok, %{status: 200, body: "content"}} = Req.get(url, retry: false)
+      list_url = Emulator.url(:azure_blob) <> "/#{container}?restype=container&comp=list"
+      assert {:ok, %{status: 403}} = Req.get(list_url, retry: false)
     end
   end
 

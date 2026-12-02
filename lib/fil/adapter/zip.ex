@@ -98,7 +98,7 @@ defmodule Fil.Adapter.Zip do
   ### `Fil.rename/4`
 
     * Calls no storage and returns a `Fil.AccessDeniedError` with `reason: :read_only`.
-    * A move to another disk copies the entry, then fails to remove it here. The copy stays (see `Fil.rename/2`).
+    * A move to another disk returns the same error before anything is copied, and the entry stays in the archive.
 
   ### `Fil.url/3`, `Fil.signed_url/3` and `Fil.signed_upload/3`
 
@@ -127,12 +127,12 @@ defmodule Fil.Adapter.Zip do
   ### Entry names
 
   Only entries whose names are already normalized paths are part of the disk. An entry whose name climbs above the
-  archive's root (`../evil.txt`), starts with `/`, or has `.` segments or repeated slashes is left out of listings and
-  can't be read. Two entries with the same name are one file, the first in the archive. A name can be a file and a
-  directory at once (`a` and `a/b.txt`), like keys on an object store: a listing shows both, and a stat finds the
-  file. Backslashes are part of a name, because the zip format separates directories with `/` only. Names are read
-  as UTF-8, and names that aren't valid UTF-8 as Latin-1, with the UTF-8 flag or without (zip's own default, CP437,
-  differs in its upper half).
+  archive's root (`../evil.txt`), starts with `/`, has `.` segments, repeated slashes or control characters, is longer
+  than 1,024 bytes or has more than 64 levels (`a/b/c.txt` has 3) is left out of listings and can't be read. Two entries
+  with the same name are one file, the first in the archive. A name can be a file and a directory at once (`a` and
+  `a/b.txt`), like keys on an object store: a listing shows both, and a stat finds the file. Backslashes are part of a
+  name, because the zip format separates directories with `/` only. Names are read as UTF-8, and names that aren't valid
+  UTF-8 as Latin-1, with the UTF-8 flag or without (zip's own default, CP437, differs in its upper half).
 
   ### Damage
 
@@ -140,9 +140,10 @@ defmodule Fil.Adapter.Zip do
   self-extracting archive, make the whole archive damaged. So does a central directory that doesn't fit the archive,
   or an entry that reaches into the central directory, as no zip tool writes one.
 
-  Damage to one entry fails only that entry: a local header that isn't one, deflate data that can't be inflated, and
-  content of another size than the archive declares. A deflated entry can expand a thousandfold, so the adapter stops
-  as soon as an entry inflates past its declared size, and never holds or yields more than that.
+  Damage to one entry fails only that entry: a local header that isn't one or whose fields move the content past the
+  next entry's header, deflate data that can't be inflated, and content of another size than the archive declares. A
+  deflated entry can expand a thousandfold, so the adapter stops as soon as an entry inflates past its declared size,
+  and never holds or yields more than that.
 
   An entry that declares its size truthfully can still be a thousand times larger than the archive, and `Fil.read/3`
   holds all of it in memory. For archives from untrusted sources, check `:size` from `Fil.stat/3`, which reads only
@@ -161,7 +162,7 @@ defmodule Fil.Adapter.Zip do
   | Situation | `Fil` error | `:reason` |
   | --- | --- | --- |
   | a missing file or directory in the archive | `Fil.NotFoundError` | `:enoent` |
-  | a write, a removal, a copy or a move within the disk | `Fil.AccessDeniedError` | `:read_only` |
+  | a write, a removal, a copy within the disk, or a move | `Fil.AccessDeniedError` | `:read_only` |
   | an entry whose content doesn't match its CRC-32 | `Fil.ChecksumMismatchError` | `:checksum_mismatch` |
   | a damaged entry | `Fil.ChecksumMismatchError` | `{:bad_entry, where}` |
   | an encrypted entry | `Fil.UnsupportedError` | `:encrypted` |
@@ -198,6 +199,9 @@ defmodule Fil.Adapter.Zip do
 
   @impl Fil.Adapter
   def address(%__MODULE__{archive: %Fil.Ref{disk: disk, path: path}}), do: {Fil.Disk.address(disk), path}
+
+  @impl Fil.Adapter
+  def read_only?(_state), do: true
 
   @impl Fil.Adapter
   def read(state, path, opts) do

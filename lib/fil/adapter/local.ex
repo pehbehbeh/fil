@@ -33,17 +33,23 @@ defmodule Fil.Adapter.Local do
 
     * Uses `File.read/1`, or `:file.pread/3` to read only the part that `offset:` and `length:` ask for.
     * Reading a directory returns a `Fil.InvalidPathError`.
+    * A FIFO, a socket or a device file is missing, as for `Fil.stat/3`, because opening a FIFO would wait for a
+      writer. The same goes for `Fil.stream/3` and the source of `Fil.cp/4`.
     * Ignores `verify_checksum: true`, because the filesystem stores no checksums.
+    * A file that can't seek to its end, such as one in `/proc`, returns an error for a range (`:einval`), because the
+      range needs the file's size. Without a range, it's read as usual.
 
   ### `Fil.stream/3`
 
-    * Opens the file once to check that it can be read.
+    * Opens the file once to check that it can be read, and to get its size. A file that can't seek to its end, such
+      as one in `/proc`, returns an error (`:einval`).
     * Each time the stream is read, reads the file in chunks of 64 KiB, from `offset:` on and up to `length:` bytes.
 
   ### `Fil.write/4`
 
     * Writes the content (in memory or a stream) to a temporary file in the destination directory, named `.fil-` and a
       unique suffix, then moves it into place with `File.rename/2`. Readers never see a partial file.
+    * Writing over a file keeps its permissions, as `File.write/2` does. A new file gets the default ones.
     * A failed write leaves nothing behind and removes the directories it created. So does a writer that's killed,
       within the limits in [Interrupted writes](#module-interrupted-writes).
     * With `if_exists: :error`, hard-links the temporary file to the destination instead, which fails if the destination
@@ -63,28 +69,44 @@ defmodule Fil.Adapter.Local do
       size. `Fil.Plug` sends it as a strong validator anyway, as nginx does.
     * `:content_type` is `nil`, because the filesystem doesn't store one (`Fil.Plug` guesses it from the extension).
     * `checksum:` reads the whole file to compute the checksum.
+    * A FIFO, a socket or a device file returns a `Fil.NotFoundError`, so `Fil.exists?/2` is `false` for it.
 
   ### `Fil.ls/3`
 
     * Uses `File.ls/1`, and walks the tree depth-first when recursive.
-    * Lists empty directories too.
+    * Lists a symlink as the file or directory it points to, and leaves out one that points nowhere. A recursive listing
+      doesn't walk into a symlinked directory, so a link to a parent or to a directory outside the root lists only the
+      link itself.
+    * Lists empty directories too, and leaves out FIFOs, sockets and device files.
     * Skips the temporary `.fil-` files of writes. The disk reserves that prefix, so a file of your own whose name
       starts with `.fil-` is skipped as well.
     * A path that isn't a directory lists nothing, the same as a missing one.
+    * A directory the process can't read lists nothing as well, in recursive listings and `Fil.wildcard/3` too.
+      Otherwise a disk rooted at a mounted volume couldn't list its root recursively, because only the root user can
+      read its `lost+found`. The files in such a directory still return a `Fil.AccessDeniedError` from `Fil.stat/3` or
+      `Fil.read/3`.
 
   ### `Fil.cp/4`
 
-    * Uses `File.cp/2`.
-    * With `if_exists: :error`, copies to a temporary `.fil-` file instead and hard-links it to the destination, like a
-      write.
+    * Uses `:file.copy/2`.
+    * Copies to a temporary `.fil-` file, then moves it into place like a write, so readers never see a partial file.
+      The copy gets the source's permissions.
     * A copy that fails removes the directories it created, like a write.
-    * Copying a directory returns a `Fil.InvalidPathError`.
-    * A copy onto itself leaves the file as it is. With `if_exists: :error`, it returns a `Fil.AlreadyExistsError`.
+    * Copying a directory to another path returns a `Fil.InvalidPathError`.
+    * Between two Local disks whose roots overlap, also through a symlink, two paths name the same file when their full
+      paths are equal with the symlinks in their parents followed. A hard link, or a name that differs only in case on
+      a case-insensitive filesystem, still names another file.
 
   ### `Fil.rename/4`
 
-    * Uses `File.rename/2`, which moves directories too.
+    * Uses `File.rename/2`, which moves directories too, but not onto their own path (see `Fil.cp/2`).
     * A move that fails removes the directories it created, like a write.
+    * On one disk, a move onto the file the source already is (the source is a symlink to it or a hard link of it)
+      removes only the source, so the destination keeps its content. `File.rename/2` would make a symlink point to
+      itself.
+    * Between two Local disks whose roots overlap, two paths name the same file as for `Fil.cp/4`. A move onto a hard
+      link of the source, or onto its name in another case on a case-insensitive filesystem, copies the file and then
+      deletes it.
     * With `if_exists: :error`, hard-links the file to the destination, then removes the source. Where the link fails
       with `:eperm` or `:enotsup` (a filesystem without hard links, or on Linux a file of another user with
       `fs.protected_hardlinks` on), it creates the destination with `O_EXCL` first and then moves the file there, like a
@@ -94,12 +116,16 @@ defmodule Fil.Adapter.Local do
       removal of the source is lost.
     * With `if_exists: :error`, a directory is still moved with `File.rename/2`, which replaces an empty directory. A
       file or a directory with files in it returns a `Fil.AlreadyExistsError`.
-    * A move onto itself leaves the file as it is. With `if_exists: :error`, it returns a `Fil.AlreadyExistsError`.
 
   ### `Fil.rm_rf/3`
 
-    * Uses `File.rm_rf/1` and counts the files it removed.
-    * Removes files whose name starts with `.fil-` too, but doesn't count them.
+    * Uses `File.rm/1` and `File.rmdir/1`, depth-first, and lists directories with `:file.list_dir_all/1`. Counts the
+      files it removed.
+    * Like `File.rm_rf/1`, goes on past a directory it can't list or an entry it can't remove, and removes what it can.
+      It then returns the first error it met, such as a `Fil.AccessDeniedError`.
+    * Removes a symlink, not what it points to. The link counts as a file when it points to one.
+    * `Fil.rm_rf(disk, ".")` removes what the root holds and keeps the root, also when the root is a symlink.
+    * Removes files whose name starts with `.fil-` or isn't valid UTF-8 too, but doesn't count them.
 
   ### `Fil.url/3` and `Fil.signed_url/3`
 
@@ -115,11 +141,11 @@ defmodule Fil.Adapter.Local do
 
   When a writer is killed before it's done (a request process that the server stops when the client disconnects, for
   example), `Fil`'s application removes its `.fil-` file and the directories it created once the process is gone. The
-  same goes for a copy with `if_exists: :error`. That's best effort: a filesystem that takes more than a second to
-  create the file or a directory after the kill (a slow network share) can leave it behind, and so can a crash of the
-  whole node (`kill -9`, a power loss). Local writes also work without the `:fil` application running, but then nothing
-  is removed after a kill. Stopping the application removes the temporary files of the writes in progress, so those
-  writes fail with a `Fil.NotFoundError`.
+  same goes for a copy. That's best effort: a filesystem that takes more than a second to create the file or a directory
+  after the kill (a slow network share) can leave it behind, and so can a crash of the whole node (`kill -9`, a power
+  loss). Local writes also work without the `:fil` application running, but then nothing is removed after a kill.
+  Stopping the application removes the temporary files of the writes in progress, so those writes fail with a
+  `Fil.NotFoundError`.
 
   ## Errors
 
@@ -129,15 +155,19 @@ defmodule Fil.Adapter.Local do
   | Situation | `Fil` error | `:reason` |
   | --- | --- | --- |
   | a missing file or directory, or a path through a file (`report.txt/x`) | `Fil.NotFoundError` | `:enoent` |
+  | a FIFO, a socket or a device file | `Fil.NotFoundError` | `:enoent` |
   | missing permissions, a read-only filesystem | `Fil.AccessDeniedError` | `:eacces`, `:eperm`, `:erofs` |
-  | reading, copying or deleting a directory, or writing over one | `Fil.InvalidPathError` | `:eisdir` |
-  | writing, copying or renaming to a path under a file | `Fil.InvalidPathError` | `:enotdir` |
+  | reading, copying or deleting a directory, or putting a file in its place | `Fil.InvalidPathError` | `:eisdir` |
+  | writing, copying or moving under a file, or moving a directory onto one | `Fil.InvalidPathError` | `:enotdir` |
+  | moving a directory into itself | `Fil.InvalidPathError` | `:einval` |
+  | moving a directory onto a directory with files in it | `Fil.AlreadyExistsError` | `:eexist` |
   | a name that's too long, a symlink loop | `Fil.InvalidPathError` | `:enametoolong`, `:eloop` |
   | a path that resolves outside the root | `Fil.InvalidPathError` | `:ebadpath` |
   | an exclusive create finding the file already there | `Fil.AlreadyExistsError` | `:eexist` |
   | a source that a write replaced during a move with `if_exists: :error` | `Fil.ConflictError` | `:source_changed` |
   | a full disk, a used-up quota | `Fil.StorageFullError` | `:enospc`, `:edquot` |
   | too many open files | `Fil.UnavailableError` | `:emfile`, `:enfile` |
+  | a ranged read or a stream of a file that can't seek (`/proc`) | `Fil.UnknownError` | `:einval` |
   | any other POSIX error | `Fil.UnknownError` | the atom |
   """
 
@@ -156,6 +186,9 @@ defmodule Fil.Adapter.Local do
   # name that fits the filesystem's limit still leaves room, and listings skip it.
   @tmp_prefix ".fil-"
 
+  # How many symlinks `location/2` follows before it gives up, as Linux's `MAXSYMLINKS`.
+  @max_links 40
+
   defstruct [:root]
 
   @type t :: %__MODULE__{root: String.t()}
@@ -171,6 +204,21 @@ defmodule Fil.Adapter.Local do
 
   @impl Fil.Adapter
   def address(state), do: state.root
+
+  # The name itself isn't followed: a symlink is a file of its own, which a move replaces or removes.
+  @impl Fil.Adapter
+  def location(state, path) do
+    full =
+      state.root
+      |> Path.join(path)
+      |> Path.expand()
+
+    full
+    |> Path.dirname()
+    |> Path.split()
+    |> real_path("/", @max_links)
+    |> Path.join(Path.basename(full))
+  end
 
   # Each callback works with the POSIX atoms from `File` and turns an error into a struct at the end (`to_error/1`).
 
@@ -212,7 +260,9 @@ defmodule Fil.Adapter.Local do
   end
 
   defp read_file(state, path, nil) do
-    with {:ok, full} <- full_path(state, path), do: missing(File.read(full))
+    with {:ok, full} <- full_path(state, path),
+         :ok <- check_openable(full),
+         do: missing(File.read(full))
   end
 
   # Only the range is read, with one `:file.pread/3`.
@@ -224,13 +274,14 @@ defmodule Fil.Adapter.Local do
   end
 
   defp read_range(io, range) do
-    {:ok, size} = :file.position(io, :eof)
-    {start, count} = ByteRange.clamp(range, size)
+    with {:ok, size} <- :file.position(io, :eof) do
+      {start, count} = ByteRange.clamp(range, size)
 
-    case :file.pread(io, start, count) do
-      {:ok, content} -> {:ok, content}
-      :eof -> {:ok, ""}
-      {:error, reason} -> {:error, reason}
+      case :file.pread(io, start, count) do
+        {:ok, content} -> {:ok, content}
+        :eof -> {:ok, ""}
+        {:error, reason} -> {:error, reason}
+      end
     end
   after
     :file.close(io)
@@ -240,17 +291,32 @@ defmodule Fil.Adapter.Local do
   # file belongs to the process that opened it). A range starts the reads at its first byte and stops them at its last.
   defp stream_file(state, path, range) do
     with {:ok, full} <- full_path(state, path),
-         {:ok, io} <- open_read(full) do
-      {:ok, size} = :file.position(io, :eof)
-      :ok = :file.close(io)
+         {:ok, io} <- open_read(full),
+         {:ok, size} <- size_and_close(io) do
       # Without a range, the stream reads to the end, even of a file that grows meanwhile.
       {start, count} = if range, do: ByteRange.clamp(range, size), else: {0, nil}
 
-      {:ok, Stream.resource(fn -> open_at!(full, start, count) end, &read_chunk/1, &close_read/1), count || size}
+      stream = Stream.resource(fn -> open_at!(full, start, count) end, &read_chunk/1, &close_read/1)
+      {:ok, stream, %Stat{size: count || size}}
     end
   end
 
-  defp open_read(full), do: missing(:file.open(full, [:read, :raw, :binary]))
+  # procfs files can't seek, so they have no size here (`:einval`).
+  defp size_and_close(io) do
+    :file.position(io, :eof)
+  after
+    :file.close(io)
+  end
+
+  defp open_read(full) do
+    with :ok <- check_openable(full), do: missing(:file.open(full, [:read, :raw, :binary]))
+  end
+
+  # Opening a FIFO waits for a writer, and `File.read/1` waits in the VM's file server, which holds up every other file
+  # call meanwhile. So reads and copies refuse what `stat` doesn't find, and a directory goes on to fail with `:eisdir`.
+  defp check_openable(full) do
+    with {:ok, stat} <- missing(File.stat(full)), {:ok, _stat} <- file_or_directory(stat), do: :ok
+  end
 
   defp open_read!(full) do
     case open_read(full) do
@@ -262,8 +328,15 @@ defmodule Fil.Adapter.Local do
   # The state is the file and the number of bytes left to read, `nil` for all of it.
   defp open_at!(full, start, count) do
     io = open_read!(full)
-    {:ok, _position} = :file.position(io, start)
-    {io, count}
+
+    case :file.position(io, start) do
+      {:ok, _position} ->
+        {io, count}
+
+      {:error, reason} ->
+        :file.close(io)
+        raise to_struct(reason)
+    end
   end
 
   defp read_chunk({io, 0}), do: {:halt, {io, 0}}
@@ -284,10 +357,28 @@ defmodule Fil.Adapter.Local do
   defp write_file(state, path, content, opts) do
     chunks = if is_binary(content) or is_list(content), do: [content], else: content
 
-    put_file(state, path, fn _tmp, io -> write_chunks(io, chunks) end, opts)
+    put_file(state, path, &write_new(&1, &2, &3, chunks), opts)
   end
 
-  # `fill` gets the temporary file's path and its open handle, and writes the content into it.
+  # `File.write/2` writes into the existing file, which keeps its permissions. The temporary file that replaces it
+  # would have the default ones, so a file only its owner could read would become readable to others. A write clears
+  # the setuid and setgid bits, so they're left out. A filesystem that refuses `chmod` (FAT, some network shares) keeps
+  # the default permissions, as before.
+  defp write_new(tmp, io, full, chunks) do
+    with :ok <- write_chunks(io, chunks) do
+      case File.stat(full) do
+        {:ok, %File.Stat{type: :regular, mode: mode}} -> keep_mode(tmp, mode)
+        _missing_or_other -> :ok
+      end
+    end
+  end
+
+  defp keep_mode(tmp, mode) do
+    _ = File.chmod(tmp, Bitwise.band(mode, 0o777))
+    :ok
+  end
+
+  # `fill` gets the temporary file's path, its open handle and the destination, and writes the content into it.
   defp put_file(state, path, fill, opts) do
     with {:ok, full} <- full_path(state, path) do
       tmp = tmp_path(full)
@@ -346,7 +437,7 @@ defmodule Fil.Adapter.Local do
   end
 
   defp place(tmp, io, full, fill, opts) do
-    with :ok <- write_tmp(tmp, io, fill) do
+    with :ok <- write_tmp(tmp, io, full, fill) do
       case Keyword.get(opts, :if_exists, :overwrite) do
         :overwrite ->
           File.rename(tmp, full)
@@ -382,26 +473,24 @@ defmodule Fil.Adapter.Local do
 
   defp stat_file(state, path, opts) do
     with {:ok, full} <- full_path(state, path),
-         {:ok, stat} <- missing(File.stat(full, time: :posix)) do
+         {:ok, stat} <- missing(File.stat(full, time: :posix)),
+         {:ok, stat} <- file_or_directory(stat) do
       put_checksum(to_stat(stat), full, Keyword.get(opts, :checksum))
     end
   end
 
-  # A copy that mustn't replace a file is a write with the source's content: it goes to a temporary file, which is then
-  # hard-linked into place.
-  defp copy(state, src, dest, opts) do
-    case Keyword.get(opts, :if_exists, :overwrite) do
-      :overwrite -> transfer(&File.cp/2, state, src, dest)
-      :error -> copy_new(state, src, dest, opts)
-    end
-  end
+  # `Fil.Stat` knows only files and directories, so `stat` and listings treat a FIFO, a socket or a device as missing.
+  defp file_or_directory(%File.Stat{type: type} = stat) when type in [:regular, :directory], do: {:ok, stat}
+  defp file_or_directory(_stat), do: {:error, :enoent}
 
-  defp copy_new(state, src, dest, opts) do
+  # A copy is a write with the source's content: it goes to a temporary file, which then takes the destination's place.
+  # `File.cp/2` would truncate an existing destination and write into it, so readers would see a partial file.
+  defp copy(state, src, dest, opts) do
     with {:ok, from} <- full_path(state, src),
          {:ok, io} <- open_read(from) do
       try do
         state
-        |> put_file(dest, &copy_into(&1, &2, io), opts)
+        |> put_file(dest, fn tmp, tmp_io, _full -> copy_into(tmp, tmp_io, io) end, opts)
         |> at_dest(dest)
       after
         :file.close(io)
@@ -419,13 +508,41 @@ defmodule Fil.Adapter.Local do
   end
 
   defp move(state, src, dest, opts) do
-    case Keyword.get(opts, :if_exists, :overwrite) do
-      :overwrite ->
-        transfer(&File.rename/2, state, src, dest)
+    fun = if Keyword.get(opts, :if_exists, :overwrite) == :error, do: &move_new/2, else: &move_over/2
 
-      :error ->
-        result = transfer(&move_new/2, state, src, dest)
-        at_dest(result, dest)
+    fun
+    |> transfer(state, src, dest)
+    |> at_dest(dest)
+  end
+
+  # `rename(2)` does nothing for a hard link of the destination, and turns a symlink to it into a link to itself.
+  defp move_over(from, to) do
+    if other_name?(from, to), do: File.rm(from), else: File.rename(from, to)
+  end
+
+  # Whether the source is a symlink to the destination or a hard link of it. On a case-insensitive filesystem (macOS),
+  # the destination can also be the source's own name in another case, which `rename(2)` renames.
+  defp other_name?(from, to) do
+    with {:ok, %File.Stat{type: :regular, major_device: device, inode: inode}} <- File.stat(from),
+         {:ok, {^device, ^inode}} <- file_id(to) do
+      symlink?(from) or other_entry?(from, to)
+    else
+      _other -> false
+    end
+  end
+
+  # Two names in one directory are two entries only if the directory lists both as they are.
+  defp other_entry?(from, to) do
+    dir = Path.dirname(from)
+    to_dir = Path.dirname(to)
+
+    if file_id(dir, &File.stat/1) == file_id(to_dir, &File.stat/1) do
+      case File.ls(dir) do
+        {:ok, names} -> Path.basename(from) in names and Path.basename(to) in names
+        {:error, _reason} -> false
+      end
+    else
+      true
     end
   end
 
@@ -495,14 +612,19 @@ defmodule Fil.Adapter.Local do
     {:error, reason}
   end
 
-  defp file_id(full) do
-    with {:ok, %File.Stat{major_device: device, inode: inode}} <- File.lstat(full), do: {:ok, {device, inode}}
+  defp file_id(full, stat \\ &File.lstat/1) do
+    with {:ok, %File.Stat{major_device: device, inode: inode}} <- stat.(full), do: {:ok, {device, inode}}
   end
 
-  # An exclusive copy or move that fails because the destination exists, is a directory or is under a file has the
-  # destination's path.
+  # A copy or move that fails because the destination exists, is a directory or is under a file has the destination's
+  # path. `:einval` is a directory moved into itself, which `File.rename/2` refuses. A directory with files in it is
+  # `:eexist` on Linux and `:enotempty` on macOS.
   defp at_dest({:error, reason}, dest) when reason in [:eexist, :eisdir, :enotdir],
     do: {:error, %{to_struct(reason) | path: dest}}
+
+  defp at_dest({:error, :enotempty}, dest), do: at_dest({:error, :eexist}, dest)
+
+  defp at_dest({:error, :einval}, dest), do: {:error, %Fil.InvalidPathError{reason: :einval, path: dest}}
 
   defp at_dest(result, _dest), do: result
 
@@ -531,7 +653,7 @@ defmodule Fil.Adapter.Local do
           transfer_to(fun, paths, created, :no_retry)
         else
           result
-          |> missing()
+          |> missing(from)
           |> undo_parents(created)
         end
 
@@ -554,16 +676,76 @@ defmodule Fil.Adapter.Local do
     error
   end
 
-  defp rm_tree(state, prefix) do
-    with {:ok, full} <- full_path(state, prefix) do
-      count = count_files(full)
-
-      case File.rm_rf(full) do
-        {:ok, _removed} -> {:ok, count}
-        {:error, reason, _path} -> {:error, reason}
-      end
+  # The root itself stays: one that's a symlink would be removed as a link, and the next write would make an empty
+  # directory in its place, apart from the files.
+  #
+  # `:file.list_dir_all/1` lists names that aren't valid UTF-8 too (as binaries, the others as charlists), which
+  # `File.ls/1` skips. Like the names listings leave out, they're removed without being counted.
+  defp rm_tree(%__MODULE__{root: root}, ".") do
+    case :file.list_dir_all(root) do
+      {:ok, names} -> Enum.reduce_while(names, {:ok, 0}, &rm_child(root, to_string(&1), &2))
+      {:error, :enoent} -> {:ok, 0}
+      {:error, reason} -> {:error, reason}
     end
   end
+
+  defp rm_tree(state, prefix) do
+    with {:ok, full} <- full_path(state, prefix), do: rm_full(full)
+  end
+
+  defp rm_child(root, name, {:ok, count}) do
+    full = Path.join(root, name)
+
+    case rm_full(full) do
+      {:ok, removed} -> {:cont, {:ok, if(counted?(name), do: count + removed, else: count)}}
+      error -> {:halt, error}
+    end
+  end
+
+  defp counted?(name), do: String.valid?(name) and not String.starts_with?(name, @tmp_prefix)
+
+  defp rm_full(full) do
+    count = count_files(full)
+    with :ok <- remove_tree(full), do: {:ok, count}
+  end
+
+  # `File.rm_rf/1` skips what it can't list or remove, then fails on the directory that's left with `:eexist`. This
+  # walk removes as much as `File.rm_rf/1` does, but returns the first error it met, which says what went wrong.
+  defp remove_tree(full) do
+    case File.lstat(full) do
+      {:ok, %File.Stat{type: :directory}} ->
+        full
+        |> remove_dir()
+        |> ok_if_missing()
+
+      {:ok, _stat} ->
+        full
+        |> File.rm()
+        |> ok_if_missing()
+
+      {:error, reason} ->
+        ok_if_missing({:error, reason})
+    end
+  end
+
+  # A child that's left keeps the directory from being removed, so its error is the one returned.
+  defp remove_dir(full) do
+    with {:ok, names} <- :file.list_dir_all(full),
+         :ok <- remove_children(full, names),
+         do: File.rmdir(full)
+  end
+
+  defp remove_children(dir, names) do
+    Enum.reduce(names, :ok, fn name, first ->
+      child = Path.join(dir, to_string(name))
+      result = remove_tree(child)
+      if first == :ok, do: result, else: first
+    end)
+  end
+
+  # Something else removed it meanwhile.
+  defp ok_if_missing({:error, :enoent}), do: :ok
+  defp ok_if_missing(result), do: result
 
   ## ------------------------------------------------------------------
   ## Errors
@@ -601,10 +783,31 @@ defmodule Fil.Adapter.Local do
       |> Path.join(path)
       |> Path.expand()
 
-    if full == root or String.starts_with?(full, root <> "/") do
+    # Trimmed, so the root `/` doesn't become `//`, which no expanded path starts with.
+    jail = String.trim_trailing(root, "/") <> "/"
+
+    if full == root or String.starts_with?(full, jail) do
       {:ok, full}
     else
       {:error, :ebadpath}
+    end
+  end
+
+  # Follows the symlinks in a path, one segment at a time, the way the kernel does: a `..` in a link's target goes up
+  # from where the link points, not from the link. A missing segment ends the symlinks, and the rest is joined as it is.
+  # After `max_links` links (a loop), the rest is joined as it is too.
+  defp real_path([], resolved, _links), do: resolved
+  defp real_path(["/" | rest], _resolved, links), do: real_path(rest, "/", links)
+  defp real_path(["." | rest], resolved, links), do: real_path(rest, resolved, links)
+  defp real_path([".." | rest], resolved, links), do: real_path(rest, Path.dirname(resolved), links)
+  defp real_path(rest, resolved, 0), do: Path.join([resolved | rest])
+
+  defp real_path([name | rest], resolved, links) do
+    path = Path.join(resolved, name)
+
+    case File.read_link(path) do
+      {:ok, target} -> real_path(Path.split(target) ++ rest, resolved, links - 1)
+      {:error, _reason} -> real_path(rest, path, links)
     end
   end
 
@@ -645,10 +848,14 @@ defmodule Fil.Adapter.Local do
   end
 
   # A path through a file (`report.txt/x`) is `:enotdir` to the filesystem, but that file doesn't exist, which
-  # is what an object store says too. `cp/4` and `rename/4` call it after `make_dirs/2`, so there it can only be the
-  # source, and a destination under a file stays `:enotdir`.
+  # is what an object store says too.
   defp missing({:error, :enotdir}), do: {:error, :enoent}
   defp missing(result), do: result
+
+  # `rename/4` calls it after `make_dirs/2`, so a destination under a file has already failed. A source that's a
+  # directory exists, so its `:enotdir` is a destination that's a file, and stays `:enotdir`.
+  defp missing({:error, :enotdir} = error, from), do: if(File.dir?(from), do: error, else: missing(error))
+  defp missing(result, _from), do: result
 
   # Deleting a directory is `:eperm` on macOS and Linux, and an exclusive create on one is `:eexist`. This runs before
   # `to_struct/1`, so a directory is an invalid path, not denied access.
@@ -658,10 +865,10 @@ defmodule Fil.Adapter.Local do
   ## Writing
   ## ------------------------------------------------------------------
 
-  defp write_tmp(tmp, io, fill) do
+  defp write_tmp(tmp, io, full, fill) do
     result =
       try do
-        fill.(tmp, io)
+        fill.(tmp, io, full)
       catch
         kind, reason ->
           _ = :file.close(io)
@@ -764,34 +971,33 @@ defmodule Fil.Adapter.Local do
     child_path = Fil.Support.Path.join(prefix, name)
 
     case listing(child_full, child_path) do
-      {:ok, {_path, %Stat{type: :directory}} = listed} -> [listed | walk(child_full, child_path)]
+      {:ok, {_path, %Stat{type: :directory}} = listed} -> [listed | subtree(child_full, child_path)]
       {:ok, listed} -> [listed]
       :error -> []
     end
   end
 
-  defp listing(full, path) do
-    case File.stat(full, time: :posix) do
-      {:ok, %File.Stat{type: type} = stat} when type in [:regular, :directory] ->
-        {:ok, {path, to_stat(stat)}}
+  # A symlinked directory can point back up the tree (`loop -> .`) or outside the root, so the walk stays out of it.
+  defp subtree(full, path), do: if(symlink?(full), do: [], else: walk(full, path))
 
-      _other ->
-        :error
+  defp listing(full, path) do
+    with {:ok, stat} <- File.stat(full, time: :posix),
+         {:ok, stat} <- file_or_directory(stat) do
+      {:ok, {path, to_stat(stat)}}
+    else
+      _other -> :error
     end
   end
 
   defp count_files(full) do
-    case File.stat(full, time: :posix) do
-      {:ok, %File.Stat{type: :regular}} ->
-        1
-
+    case File.lstat(full) do
       {:ok, %File.Stat{type: :directory}} ->
         full
         |> walk(".")
         |> Enum.count(&match?({_path, %Stat{type: :regular}}, &1))
 
       _other ->
-        0
+        if File.regular?(full), do: 1, else: 0
     end
   end
 

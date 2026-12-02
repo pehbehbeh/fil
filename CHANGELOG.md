@@ -4,7 +4,103 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - 2026-11-30
+## [0.5.1](https://github.com/pehbehbeh/fil/compare/v0.5.0...v0.5.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* leave keys with an empty segment or a leading slash out of listings ([#179](https://github.com/pehbehbeh/fil/issues/179)) ([42e0b43](https://github.com/pehbehbeh/fil/commit/42e0b4335bcb00b83f796ff2c54318443ebde4f1))
+* list a name that's a file and a directory once per type on S3 and Azure ([#176](https://github.com/pehbehbeh/fil/issues/176)) ([39f10e2](https://github.com/pehbehbeh/fil/commit/39f10e2868c78d5f331adc252ed1a8bf7957a471))
+* **local:** keep the content on a move onto the file the source links to ([#177](https://github.com/pehbehbeh/fil/issues/177)) ([923b60c](https://github.com/pehbehbeh/fil/commit/923b60c189588f8cd58748d53ed0270b3dad8108))
+* **local:** remove every name in the root on rm_rf and leave .fil- files out of the count ([#178](https://github.com/pehbehbeh/fil/issues/178)) ([0fe4070](https://github.com/pehbehbeh/fil/commit/0fe4070b1f4cabacd96ac8d04e3d6ed80380d2f5))
+* **local:** return a read error while computing a checksum from Fil.stat/3 ([#173](https://github.com/pehbehbeh/fil/issues/173)) ([a45aa03](https://github.com/pehbehbeh/fil/commit/a45aa037f04cce46d48fc29befa68a2943a9b85b))
+* **local:** return an error when streaming or reading a range of a file that can't seek ([#175](https://github.com/pehbehbeh/fil/issues/175)) ([c7e1ffc](https://github.com/pehbehbeh/fil/commit/c7e1ffc51075f99ef10497d465f91132caa0bc0c))
+* **local:** return Fil.AccessDeniedError from rm_rf of a directory it can't read or empty ([#182](https://github.com/pehbehbeh/fil/issues/182)) ([0a202d3](https://github.com/pehbehbeh/fil/commit/0a202d39f31b6fbe1c12ccac2a386065231fca3a))
+* pass a size a plugin declares after update_content/2, also when it equals the found size ([#183](https://github.com/pehbehbeh/fil/issues/183)) ([2b5498e](https://github.com/pehbehbeh/fil/commit/2b5498e29f7adb77a20bbd3f95e0a4919cfd93d6))
+* raise ArgumentError for a reversed range or a pattern that isn't UTF-8 in Fil.wildcard/3 ([#184](https://github.com/pehbehbeh/fil/issues/184)) ([28fee8f](https://github.com/pehbehbeh/fil/commit/28fee8f9f88e9fab08b7ba6213b6ca2890599195))
+* refuse a negative client size in Fil.LiveView.external/2 instead of crashing the LiveView ([#185](https://github.com/pehbehbeh/fil/issues/185)) ([0258de7](https://github.com/pehbehbeh/fil/commit/0258de726eb24a6e16157ff895f98889e6b2e2e0))
+* **zip:** leave out entries with more than 64 path levels ([#181](https://github.com/pehbehbeh/fil/issues/181)) ([96d4d25](https://github.com/pehbehbeh/fil/commit/96d4d25b489d229b106c8d568dfc3bf0e1c8ee50))
+
+## [0.5.0](https://github.com/pehbehbeh/fil/compare/v0.4.0...v0.5.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* `c:Fil.Adapter.signed_upload/3` gets `:signed_at` and `:expires_at` (both a `DateTime`) in `opts` instead of `:expires_in`. Adapters that implement it sign with those and return both in the result, which has a new `:signed_at` field (`t:Fil.signed_upload/0`).
+* `Fil.Plugin.URL` raises `NimbleOptions.ValidationError` for a `:secret` shorter than 32 bytes. Use at least 32 random bytes, such as the output of `mix phx.gen.secret`.
+* `c:Fil.Adapter.stream/3` returns `{:ok, stream, %Fil.Stat{}}` instead of `{:ok, stream, size}`. An adapter outside `Fil` that still returns an integer size makes `Fil.stream/3` and copies across disks raise `ArgumentError`. Return a `%Fil.Stat{}` with at least `:size` and `:content_type` (`nil` where unknown).
+* Paths with control characters, such as a tab or a newline, fail with `Fil.InvalidPathError`, and listings leave out stored files with such names. Refs to those files, for example in an Ecto field, stop working.
+* The disk root `"."`, and paths that normalize to it such as `""`, fails with `Fil.InvalidPathError` (`:eisdir`) when it's used as a file: in a read, a write, `Fil.rm/2`, either side of a copy or a move, or a URL.
+
+### Features
+
+* compute the signing time of signed uploads once in Fil ([#151](https://github.com/pehbehbeh/fil/issues/151)) ([e4fae15](https://github.com/pehbehbeh/fil/commit/e4fae1563862e132cd0370e5a5ea8193a0fc384c))
+* require a secret of at least 32 bytes in Fil.Plugin.URL ([#145](https://github.com/pehbehbeh/fil/issues/145)) ([2ddd3ce](https://github.com/pehbehbeh/fil/commit/2ddd3ced502cf145b6e2822f94e79cd1b2995d6d))
+
+
+### Bug Fixes
+
+* answer a copy or move onto its own path the same way on every adapter ([#116](https://github.com/pehbehbeh/fil/issues/116)) ([dfa3569](https://github.com/pehbehbeh/fil/commit/dfa35692911c1424e0f7ed7d799699cd06a69535))
+* **azure:** decode blob names that listings mark as encoded ([#137](https://github.com/pehbehbeh/fil/issues/137)) ([06aaa88](https://github.com/pehbehbeh/fil/commit/06aaa88e14a496c38e0e9aa8e5d2b51ef7795a65))
+* **azure:** return a conflict when another upload to the same path commits first ([#109](https://github.com/pehbehbeh/fil/issues/109)) ([080ed71](https://github.com/pehbehbeh/fil/commit/080ed716cd3cc2c27963ec1e374e9bef72843231))
+* cut 206 downloads to the range and cap error bodies of S3 and Azure Blob ([#143](https://github.com/pehbehbeh/fil/issues/143)) ([e872575](https://github.com/pehbehbeh/fil/commit/e8725751ea0bfd8511b3ca9d19ea8826e87d8053))
+* **ecto:** see a ref to the same path on another disk as a change ([#130](https://github.com/pehbehbeh/fil/issues/130)) ([6e9173f](https://github.com/pehbehbeh/fil/commit/6e9173ffc61d4fd118a80f7d062c770acf318d3f))
+* end idle cloud download streams after :stream_idle_timeout ([#156](https://github.com/pehbehbeh/fil/issues/156)) ([98728fb](https://github.com/pehbehbeh/fil/commit/98728fb155add82af0a2c7bfcf9077b0d48be7ef))
+* find shipped plugins by their callback, whatever name they're attached under ([#144](https://github.com/pehbehbeh/fil/issues/144)) ([0396f51](https://github.com/pehbehbeh/fil/commit/0396f51ed0686510bd7e2fcb629ba40495a2561f))
+* keep the content type on a copy across disks ([#153](https://github.com/pehbehbeh/fil/issues/153)) ([5e2d446](https://github.com/pehbehbeh/fil/commit/5e2d4460a8fc02ec2a078dcdf68dbe34968cb2eb))
+* keep the file on a move onto its own path from another disk of the same storage ([#98](https://github.com/pehbehbeh/fil/issues/98)) ([569bf0f](https://github.com/pehbehbeh/fil/commit/569bf0f6ddad196e7bc12f3801e6162e92d3ebc2))
+* keep the file when a copy or a move between disks with overlapping roots names it twice ([#146](https://github.com/pehbehbeh/fil/issues/146)) ([6964cda](https://github.com/pehbehbeh/fil/commit/6964cda796a2e978f9fbb55c2f900bb24d1caf19)). Adapters outside `Fil` implement the new optional `c:Fil.Adapter.location/2` to get this.
+* keep the file when a plugin refuses an empty stream on S3 or Azure Blob ([#102](https://github.com/pehbehbeh/fil/issues/102)) ([b928994](https://github.com/pehbehbeh/fil/commit/b928994a0d9c54e0531987a8d41f4c5fa885a531))
+* list only the directory in rm_rf on S3 and Azure Blob ([#128](https://github.com/pehbehbeh/fil/issues/128)) ([8f64178](https://github.com/pehbehbeh/fil/commit/8f64178011eeb2e2db5e7747e480de70ec9b80f1))
+* **live_view:** show the size and type messages for Fil.Plugin.Validation's errors ([#132](https://github.com/pehbehbeh/fil/issues/132)) ([8b2c3db](https://github.com/pehbehbeh/fil/commit/8b2c3dbd1a8d63032189031abafc8b5d7b77b19e))
+* **local:** accept paths on a disk with the root / ([#114](https://github.com/pehbehbeh/fil/issues/114)) ([099b520](https://github.com/pehbehbeh/fil/commit/099b520881cce840492033c182570119def7945c))
+* **local:** keep a file's permissions when a write replaces it ([#133](https://github.com/pehbehbeh/fil/issues/133)) ([ae0ab5c](https://github.com/pehbehbeh/fil/commit/ae0ab5caa68ec398e6fe6aaef227f331336db3ca))
+* **local:** replace the destination of a copy instead of writing into it ([#104](https://github.com/pehbehbeh/fil/issues/104)) ([5bf4dc6](https://github.com/pehbehbeh/fil/commit/5bf4dc6701ab386cdc043d44ced6d04ea1415606))
+* **local:** report a failed move on the destination when the destination is the problem ([#129](https://github.com/pehbehbeh/fil/issues/129)) ([41c55d6](https://github.com/pehbehbeh/fil/commit/41c55d6cb0f28bed66306db47ef317f94c929778))
+* **local:** stay out of symlinked directories in recursive listings and rm_rf counts ([#111](https://github.com/pehbehbeh/fil/issues/111)) ([fe07c77](https://github.com/pehbehbeh/fil/commit/fe07c775b4561a34b12e9ca7fa2c2bfafb588549))
+* **local:** treat FIFOs, sockets and devices as missing ([#103](https://github.com/pehbehbeh/fil/issues/103)) ([3612515](https://github.com/pehbehbeh/fil/commit/36125150286a2803a78f94a6f6dddcdf250d1388))
+* **plug:** keep query names with brackets as they were signed ([#134](https://github.com/pehbehbeh/fil/issues/134)) ([7fef94f](https://github.com/pehbehbeh/fil/commit/7fef94f15c6e0af3bc24b841299fe424817a8198))
+* **plug:** keep signed downloads private to caches when the application set another cache-control ([#148](https://github.com/pehbehbeh/fil/issues/148)) ([d0a8c65](https://github.com/pehbehbeh/fil/commit/d0a8c6514afcf1d2d41c2a316e6ce54a5a1fb041))
+* **plug:** match an at: path that needs percent-encoding ([#110](https://github.com/pehbehbeh/fil/issues/110)) ([bd0795c](https://github.com/pehbehbeh/fil/commit/bd0795c7efe19a6edf7bb0b24a5ac9a071bff5bb))
+* print a ref's path quoted and escaped when it holds a control character ([#149](https://github.com/pehbehbeh/fil/issues/149)) ([03509d8](https://github.com/pehbehbeh/fil/commit/03509d891c729da868e2b36cb18bc08b09460f1a))
+* refuse paths with control characters ([#108](https://github.com/pehbehbeh/fil/issues/108)) ([3a6c2ad](https://github.com/pehbehbeh/fil/commit/3a6c2ad5a5b191ee6ddb6b625a2da8b8d538d3d7))
+* refuse storage responses that hide a DTD in UTF-16 ([#106](https://github.com/pehbehbeh/fil/issues/106)) ([c5d63ad](https://github.com/pehbehbeh/fil/commit/c5d63add624c6bd274cdf053acf43997996da38a))
+* refuse the disk root as a file, so S3 never deletes or creates the bucket for it ([#141](https://github.com/pehbehbeh/fil/issues/141)) ([bb6605d](https://github.com/pehbehbeh/fil/commit/bb6605dcf71335b5414c85c2fba4ffec5017d37e))
+* return Fil.UnavailableError when the connection pool has no free connection ([#155](https://github.com/pehbehbeh/fil/issues/155)) ([5da00a6](https://github.com/pehbehbeh/fil/commit/5da00a69e1df1dfde45fde6663d90de1a4bbcede))
+* **s3:** copy and move objects over 5 GiB ([#154](https://github.com/pehbehbeh/fil/issues/154)) ([4862eda](https://github.com/pehbehbeh/fil/commit/4862edac8e85b2277454b3868be8c3add1fd40f5))
+* **s3:** list keys URL-encoded, so a key with a control character doesn't break listings ([#135](https://github.com/pehbehbeh/fil/issues/135)) ([5892aff](https://github.com/pehbehbeh/fil/commit/5892aff9dabfd8bc4d4553f18d3102e39a42a277))
+* **s3:** report a wrong region only for the errors that mean one ([#138](https://github.com/pehbehbeh/fil/issues/138)) ([311b672](https://github.com/pehbehbeh/fil/commit/311b672629fbc99d00e6ae37251bf4b2bc9b086d))
+* **thumbnails:** attach Fil.Plugin.Validation before Fil.Plugin.Thumbnails ([#101](https://github.com/pehbehbeh/fil/issues/101)) ([2450ab1](https://github.com/pehbehbeh/fil/commit/2450ab1052bf1d9d0a431e665c6466991698b025))
+* **thumbnails:** refuse content in formats outside :extensions, such as SVG ([#127](https://github.com/pehbehbeh/fil/issues/127)) ([1077dd5](https://github.com/pehbehbeh/fil/commit/1077dd52634f245c01f6d407e66185504bf556b2))
+* **validation:** keep JavaScript out of content type wildcards ([#96](https://github.com/pehbehbeh/fil/issues/96)) ([d971368](https://github.com/pehbehbeh/fil/commit/d9713684a82840797ef011ebc348e597782f7542))
+* **validation:** refuse a declared content type that lists several types ([#107](https://github.com/pehbehbeh/fil/issues/107)) ([a367ef5](https://github.com/pehbehbeh/fil/commit/a367ef5dbe7412f551c37f0e7ed92df407302efe))
+* **zip:** fail a part of an entry whose local header reaches past it ([#97](https://github.com/pehbehbeh/fil/issues/97)) ([1330adf](https://github.com/pehbehbeh/fil/commit/1330adfe4fc61af6c00ad19091ccfc382130358f))
+* **zip:** leave out entries with names over 1,024 bytes ([#100](https://github.com/pehbehbeh/fil/issues/100)) ([61d7786](https://github.com/pehbehbeh/fil/commit/61d7786b460cdb84d9b339f4c6aa0598a93f0500))
+* **zip:** read archives with an encrypted stored entry ([#112](https://github.com/pehbehbeh/fil/issues/112)) ([fe793b7](https://github.com/pehbehbeh/fil/commit/fe793b74f0e8c6d1dc86c8410ed057c05344edbd))
+
+
+### Performance Improvements
+
+* list large S3 and Azure directories in linear time ([#105](https://github.com/pehbehbeh/fil/issues/105)) ([b8e1169](https://github.com/pehbehbeh/fil/commit/b8e116987ddce15fae3ba110a170d92505908738))
+
+## [0.4.0](https://github.com/pehbehbeh/fil/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* `c:Fil.Adapter.signed_url/3` and plugins that handle the `:signed_url` operation get `:signed_at` and `:expires_at` (both `DateTime`) in the options instead of `:expires_in`. Adapters sign with those values instead of reading the clock.
+
+### Features
+
+* create Azure containers and S3 buckets for local setups ([#88](https://github.com/pehbehbeh/fil/issues/88)) ([3a6340e](https://github.com/pehbehbeh/fil/commit/3a6340e30e5a79c8574b91b0ce46fbbed1c43ad7))
+* let Fil.signed_url/3 take the signing time ([#89](https://github.com/pehbehbeh/fil/issues/89)) ([05dcbc6](https://github.com/pehbehbeh/fil/commit/05dcbc6d5f2507e548e0f43b602b4ed4df2e7171))
+
+
+### Bug Fixes
+
+* refuse a move off a read-only disk before anything is copied ([#90](https://github.com/pehbehbeh/fil/issues/90)) ([fcf8b50](https://github.com/pehbehbeh/fil/commit/fcf8b502c8926b4ce71abea7f52fdeafc151b5c5))
+
+## [0.3.0](https://github.com/pehbehbeh/fil/compare/v0.2.0...v0.3.0) (2026-11-30)
 
 ### Added
 
@@ -82,7 +178,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   returns the default), and `active_types: []` sends every file as stored.
   ([#47](https://github.com/pehbehbeh/fil/pull/47))
 
-## [0.2.0] - 2026-10-06
+## [0.2.0](https://github.com/pehbehbeh/fil/compare/v0.1.0...v0.2.0) (2026-10-06)
 
 ### Added
 
@@ -285,12 +381,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   them now, like a write.
   ([#16](https://github.com/pehbehbeh/fil/pull/16))
 
-## [0.1.0] - 2026-09-27
+## [0.1.0](https://github.com/pehbehbeh/fil/releases/tag/v0.1.0) (2026-09-27)
 
 ### Added
 
 - First release.
-
-[0.3.0]: https://github.com/pehbehbeh/fil/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/pehbehbeh/fil/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/pehbehbeh/fil/releases/tag/v0.1.0

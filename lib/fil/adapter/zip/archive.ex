@@ -79,17 +79,14 @@ defmodule Fil.Adapter.Zip.Archive do
     :ok
   end
 
-  @doc """
-  The error for the zip disk's caller, from an error of the archive's disk. Exceptions without `Fil`'s fields, such as a
-  plugin's own, are returned as they are.
-  """
-  @spec error(Exception.t()) :: Exception.t()
-  def error(%Fil.NotFoundError{} = error), do: %Fil.ConfigurationError{reason: error}
+  # The error for the zip disk's caller, from an error of the archive's disk. Exceptions without `Fil`'s fields, such as
+  # a plugin's own, are returned as they are.
+  defp error(%Fil.NotFoundError{} = error), do: %Fil.ConfigurationError{reason: error}
 
-  def error(%{__exception__: true, op: _, path: _, disk: _, reason: _} = error),
+  defp error(%{__exception__: true, op: _, path: _, disk: _, reason: _} = error),
     do: %{error | op: nil, path: nil, disk: nil, reason: error}
 
-  def error(other), do: other
+  defp error(other), do: other
 
   @doc "The error for an archive that isn't a zip archive, or is damaged: `reason` says where."
   @spec bad_archive(atom()) :: Fil.ConfigurationError.t()

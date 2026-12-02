@@ -24,11 +24,22 @@ defmodule Fil.Support.Wildcard do
       iex> Fil.Support.Wildcard.compile!("reports/../q3.pdf")
       ** (ArgumentError) invalid pattern "reports/../q3.pdf": ".." segments aren't allowed
 
+      iex> Fil.Support.Wildcard.compile!("reports/[q")
+      ** (ArgumentError) invalid pattern "reports/[q": unclosed or empty [
+
+      iex> Fil.Support.Wildcard.compile!("{a")
+      ** (ArgumentError) invalid pattern "{a": unclosed {
+
+      iex> Fil.Support.Wildcard.compile!(<<"a", 0xFF, "*">>)
+      ** (ArgumentError) invalid pattern <<97, 255, 42>>: it isn't valid UTF-8
+
   """
   @spec compile!(String.t()) :: t()
   # Empty and `.` segments are left out, as `Path.wildcard/2` does, so a leading, trailing or repeated `/` changes
   # nothing.
   def compile!(pattern) do
+    if !String.valid?(pattern), do: invalid!(pattern, "it isn't valid UTF-8")
+
     pattern
     |> String.split("/")
     |> Enum.reject(&(&1 in ["", "."]))
@@ -36,13 +47,13 @@ defmodule Fil.Support.Wildcard do
   end
 
   defp segments!([], pattern) do
-    raise ArgumentError, "invalid pattern #{inspect(pattern)}: it names no path below the disk root"
+    invalid!(pattern, "it names no path below the disk root")
   end
 
   defp segments!(segments, pattern), do: Enum.map(segments, &segment!(&1, pattern))
 
   defp segment!("..", pattern) do
-    raise ArgumentError, ~s(invalid pattern #{inspect(pattern)}: ".." segments aren't allowed)
+    invalid!(pattern, ~s(".." segments aren't allowed))
   end
 
   defp segment!("**", _pattern), do: :globstar
@@ -50,15 +61,21 @@ defmodule Fil.Support.Wildcard do
   defp segment!(segment, pattern) do
     case parse(segment, [], false, nil) do
       {:ok, _source, false} -> {:literal, String.replace(segment, ~r/\\(.)/su, "\\1")}
-      {:ok, source, true} -> {:match, regex(source)}
-      {:error, message} -> raise ArgumentError, "invalid pattern #{inspect(pattern)}: #{message}"
+      {:ok, source, true} -> {:match, regex!(source, pattern)}
+      {:error, message} -> invalid!(pattern, message)
     end
   end
 
-  defp regex(source) do
-    ["\\A", source, "\\z"]
-    |> IO.iodata_to_binary()
-    |> Regex.compile!("u")
+  defp invalid!(pattern, message), do: raise(ArgumentError, "invalid pattern #{inspect(pattern)}: #{message}")
+
+  # `parse/4` leaves ranges to PCRE, so a reversed one (`[z-a]`) fails here, as does a pattern too large for PCRE.
+  defp regex!(source, pattern) do
+    source = IO.iodata_to_binary(["\\A", source, "\\z"])
+
+    case Regex.compile(source, "u") do
+      {:ok, regex} -> regex
+      {:error, {reason, _position}} -> invalid!(pattern, to_string(reason))
+    end
   end
 
   # Builds the regex source of a segment, and whether it has a wildcard. `closing` is `?}` inside braces, where `,`

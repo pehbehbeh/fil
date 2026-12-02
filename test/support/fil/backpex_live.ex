@@ -14,7 +14,7 @@ defmodule Fil.BackpexTest.Storage do
 
   @spec signing() :: Fil.Disk.t()
   def signing do
-    Fil.Plugin.URL.attach(uploads(), base_url: "http://localhost/storage", secret: "fil-backpex-test")
+    Fil.Plugin.URL.attach(uploads(), base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
   end
 
   @doc "Makes every write to `uploads/0` fail with a `Fil.UnavailableError`."

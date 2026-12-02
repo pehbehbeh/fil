@@ -332,7 +332,7 @@ defmodule Fil.LiveViewTest do
 
   describe "direct uploads" do
     setup %{disk: disk} do
-      {:ok, disk: URL.attach(disk, base_url: @base_url, secret: "secret")}
+      {:ok, disk: URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")}
     end
 
     test "consume the file the browser uploaded through Fil.Plug", %{disk: disk} do
@@ -471,6 +471,9 @@ defmodule Fil.LiveViewTest.OneDisk do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
+  import Phoenix.LiveViewTest
+
+  @endpoint Fil.LiveViewTest.Endpoint
 
   @base_url "http://localhost/storage"
 
@@ -490,7 +493,7 @@ defmodule Fil.LiveViewTest.OneDisk do
     assert {:ok, [avatar]} = LiveViewHelper.upload([%{name: "Me.PNG", content: "png"}], [accept: ~w(.png)], consume)
     assert {:ok, %Fil.Stat{content_type: "image/png"}} = Fil.stat(avatar)
 
-    signing = URL.attach(disk, base_url: @base_url, secret: "secret")
+    signing = URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
 
     view =
       LiveViewHelper.mount_direct(
@@ -555,7 +558,7 @@ defmodule Fil.LiveViewTest.OneDisk do
 
   describe "external/2" do
     setup %{disk: disk} do
-      {:ok, signing: URL.attach(disk, base_url: @base_url, secret: "secret")}
+      {:ok, signing: URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")}
     end
 
     test "signs an upload URL bound to the file", %{signing: disk} do
@@ -570,12 +573,59 @@ defmodule Fil.LiveViewTest.OneDisk do
 
       %URI{path: path, query: query} = URI.parse(url)
       assert path == "/storage/0b2e8b8e.png"
-      assert URL.verify("secret", :put, path, query) == :ok
+      assert URL.verify("test-secret-of-at-least-32-bytes", :put, path, query) == :ok
 
       assert %{"content_type" => "image/png", "size" => "3", "if_exists" => "error", "expires" => expires} =
                URI.decode_query(query)
 
       assert_in_delta String.to_integer(expires), System.os_time(:second) + 300, 5
+    end
+
+    test "signs an empty file", %{signing: disk} do
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 0, upload_config: :avatar}
+
+      assert {:ok, meta, _socket} = Fil.LiveView.external(disk).(entry, LiveViewHelper.socket(accept: ~w(.png)))
+
+      assert %{"size" => "0"} =
+               meta.url
+               |> URI.parse()
+               |> Map.fetch!(:query)
+               |> URI.decode_query()
+    end
+
+    test "a negative size from a crafted client is an upload error, and the LiveView stays", %{signing: disk} do
+      external = Fil.LiveView.external(disk)
+      view = LiveViewHelper.mount_upload([accept: ~w(.png), external: external], fn _socket -> :unused end)
+
+      # `file_input/4` checks the size against the content, so the crafted size goes in afterwards.
+      input = file_input(view, "#form", :avatar, [%{name: "a.png", content: "png"}])
+      crafted = %{input | entries: Enum.map(input.entries, &Map.put(&1, "size", -1))}
+
+      assert {{:error, [[ref, %{reason: :error}]]}, log} = with_log(fn -> render_upload(crafted, "a.png") end)
+
+      assert view
+             |> element("#errors-#{ref}")
+             |> render() =~ inspect([{:external_metadata_failure, %{reason: :error}}])
+
+      assert Process.alive?(view.pid)
+      refute log =~ "Fil.LiveView.external/2"
+    end
+
+    test "takes only a file written after the upload was signed", %{disk: disk} do
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 3, upload_config: :avatar}
+      now = DateTime.utc_now(:second)
+      # Further from now than the allowance for clock differences, either way.
+      signed_before = signing_at(disk, DateTime.add(now, -60))
+      signed_after = signing_at(disk, DateTime.add(now, 60))
+
+      assert {:ok, meta, _socket} = Fil.LiveView.external(signed_before).(entry, LiveViewHelper.socket())
+      Fil.write!(disk, "0b2e8b8e.png", "png")
+      assert {:ok, %Fil.Ref{}} = Fil.LiveView.store_entry(disk, meta, entry)
+
+      assert {:ok, after_meta, _socket} = Fil.LiveView.external(signed_after).(entry, LiveViewHelper.socket())
+
+      assert {:error, %Fil.AlreadyExistsError{reason: :before_upload}} =
+               Fil.LiveView.store_entry(disk, after_meta, entry)
     end
 
     test "leaves if-none-match out with if_exists: :overwrite", %{signing: disk} do
@@ -636,6 +686,24 @@ defmodule Fil.LiveViewTest.OneDisk do
       assert log =~ "0b2e8b8e.png"
     end
 
+    test "gives a meta of its own to an upload Fil.Plugin.Validation refuses, without logging it", %{disk: disk} do
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 3, upload_config: :avatar}
+
+      validated =
+        disk
+        |> Fil.Plugin.Validation.attach(max_size: 2)
+        |> URL.attach(base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
+
+      assert {{:error, meta, _socket}, log} =
+               with_log(fn -> Fil.LiveView.external(validated).(entry, LiveViewHelper.socket()) end)
+
+      assert meta == %{reason: :too_large, max_size: 2}
+      refute log =~ "Fil.LiveView.external/2"
+
+      assert Fil.LiveView.upload_error({:external_metadata_failure, meta}) ==
+               {"The file is larger than %{max}", max: "2 B", max_file_size: 2}
+    end
+
     test "raises for bad options", %{disk: disk} do
       assert_raise NimbleOptions.ValidationError, fn -> Fil.LiveView.external(disk, expires_in: 0) end
       assert_raise NimbleOptions.ValidationError, fn -> Fil.LiveView.external(disk, max_file_size: 1) end
@@ -660,6 +728,20 @@ defmodule Fil.LiveViewTest.OneDisk do
                Fil.LiveView.store_entry(disk, LiveViewHelper.direct_meta("a.png"), entry)
 
       assert Fil.read(disk, "a.png") == {:ok, "png"}
+    end
+
+    @tag :tmp_dir
+    test "store_entry/4 refuses another file than the signed one, unless Fil.Plug checked it", %{tmp_dir: tmp_dir} do
+      disk = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
+      meta = LiveViewHelper.direct_meta("a.png")
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 4}
+      Fil.write!(disk, "a.png", "png")
+
+      assert {:error, %Fil.InvalidContentError{reason: :size}} = Fil.LiveView.store_entry(disk, meta, entry)
+
+      signing = URL.attach(disk, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
+
+      assert {:ok, %Fil.Ref{}} = Fil.LiveView.store_entry(signing, meta, entry)
     end
 
     test "store_entry/4 stats the file on S3" do
@@ -727,6 +809,18 @@ defmodule Fil.LiveViewTest.OneDisk do
 
       assert_raise NimbleOptions.ValidationError, fn -> Fil.LiveView.entry_ref(disk, entry, extensions: ".png") end
     end
+  end
+
+  # A signing disk whose uploads say they were signed at `signed_at`, whatever the clock says.
+  defp signing_at(disk, signed_at) do
+    disk
+    |> Fil.attach(:signed_at, fn op, next, _opts ->
+      case next.(op) do
+        %Fil.Op{result: {:ok, upload}} = signed -> Fil.Op.put_result(signed, {:ok, %{upload | signed_at: signed_at}})
+        other -> other
+      end
+    end)
+    |> URL.attach(base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
   end
 
   # Answers a HEAD for an object of 3 bytes last modified at `datetime`.

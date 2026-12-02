@@ -111,9 +111,9 @@ defmodule Fil.Adapter.NullTest do
       refute Fil.dir?(disk, "reports")
     end
 
-    test "find no file at the root", %{disk: disk} do
-      assert {:error, %Fil.NotFoundError{op: :read, reason: :enoent}} = Fil.read(disk, ".")
-      assert {:error, %Fil.NotFoundError{op: :read, reason: :enoent}} = Fil.stream(disk, ".")
+    test "refuse the root, which is a directory", %{disk: disk} do
+      assert {:error, %Fil.InvalidPathError{op: :read, reason: :eisdir}} = Fil.read(disk, ".")
+      assert {:error, %Fil.InvalidPathError{op: :read, reason: :eisdir}} = Fil.stream(disk, ".")
     end
 
     test "see the root as an empty directory", %{disk: disk} do
@@ -143,9 +143,9 @@ defmodule Fil.Adapter.NullTest do
                Fil.rename(disk, "a.txt", "b.txt")
     end
 
-    test "find no source at the root", %{disk: disk} do
-      assert {:error, %Fil.NotFoundError{op: :cp, reason: :enoent}} = Fil.cp(disk, ".", "b.txt")
-      assert {:error, %Fil.NotFoundError{op: :rename, reason: :enoent}} = Fil.rename(disk, ".", "b.txt")
+    test "refuse the root as the source, which is a directory", %{disk: disk} do
+      assert {:error, %Fil.InvalidPathError{op: :cp, reason: :eisdir}} = Fil.cp(disk, ".", "b.txt")
+      assert {:error, %Fil.InvalidPathError{op: :rename, reason: :eisdir}} = Fil.rename(disk, ".", "b.txt")
     end
   end
 
@@ -156,7 +156,8 @@ defmodule Fil.Adapter.NullTest do
     end
 
     test "with Fil.Plugin.URL, Fil.Plug answers downloads with a 404 and drops uploads", %{disk: disk} do
-      disk = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      disk =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
 
       url = Fil.signed_url!(disk, "a.txt")
       assert {404, _headers, _body} = Fil.AdapterCase.plug_request(disk, :get, url, [])

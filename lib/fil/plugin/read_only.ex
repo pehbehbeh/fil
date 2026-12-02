@@ -18,7 +18,7 @@ defmodule Fil.Plugin.ReadOnly do
   `Fil.rm/2` is refused even for a missing file, so the answer doesn't depend on what's stored.
 
   A copy to another disk reads this one and writes the other, so it works. A copy from another disk fails on the
-  write. A move off this disk fails on the delete, after the copy (see `Fil.rename/2`).
+  write. A move off this disk is refused before the copy, so nothing is written (see `Fil.rename/2`).
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
       iex> Fil.write!(disk, "notes.txt", "keep")

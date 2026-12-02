@@ -202,6 +202,27 @@ defmodule Fil.Plugin.ThumbnailsTest do
       assert Fil.ls!(disk) == []
     end
 
+    test "are refused by Fil.Plugin.Validation attached before the plugin, before they're collected and decoded" do
+      pulled = :counters.new(1, [])
+
+      chunks =
+        Stream.map(1..20, fn _chunk ->
+          :counters.add(pulled, 1, 1)
+          :binary.copy("x", 1_000)
+        end)
+
+      disk =
+        [adapter: Memory]
+        |> Fil.disk()
+        |> Fil.Plugin.Validation.attach(max_size: 1_500)
+        |> Thumbnails.attach(variants: [small: [width: 100]])
+
+      # libvips would refuse the content as {:not_an_image, _} if it saw it.
+      assert {:error, %Fil.InvalidContentError{reason: {:too_large, 1_500}}} = Fil.write(disk, "big.png", chunks)
+      assert :counters.get(pulled, 1) < 20
+      assert Fil.ls!(disk) == []
+    end
+
     test "refuse an image with more than :max_pixels" do
       disk = disk(max_pixels: 1000)
 
@@ -209,6 +230,20 @@ defmodule Fil.Plugin.ThumbnailsTest do
                Fil.write(disk, "big.png", image(400, 200))
 
       refute Fil.exists?(disk, "big.png")
+    end
+
+    test "refuse a format outside :extensions, whatever the name says" do
+      svg = ~s(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>)
+
+      assert {:error, %Fil.InvalidContentError{reason: {:unsupported_format, "svg"}}} =
+               Fil.write(disk(), "drawing.png", svg)
+
+      # Only the start of an SVG, which the SVG loader would refuse as {:not_an_image, _} if it parsed it.
+      assert {:error, %Fil.InvalidContentError{reason: {:unsupported_format, "svg"}}} =
+               Fil.write(disk(), "drawing.png", ~s(<svg xmlns="http://www.w3.org/2000/svg"><rect))
+
+      disk = disk(extensions: ~w(.png .gif))
+      assert {:ok, _drawing} = Fil.write(disk, "drawing.png", image(10, 10, ".gif"))
     end
 
     test "write no variants when the image isn't written" do
@@ -396,7 +431,19 @@ defmodule Fil.Plugin.ThumbnailsTest do
 
       assert_raise ArgumentError, ~r/unknown variant :large/, fn -> Thumbnails.variant(disk(), "a.jpg", :large) end
       assert_raise ArgumentError, ~r/unknown variant "small"/, fn -> Thumbnails.variant(disk(), "a.jpg", "small") end
-      assert_raise ArgumentError, ~r/escapes/, fn -> Thumbnails.variant(disk(), "../a.jpg", :small) end
+
+      assert_raise ArgumentError, ~r/escapes the disk root or contains a control character/, fn ->
+        Thumbnails.variant(disk(), "../a.jpg", :small)
+      end
+    end
+
+    test "finds the plugin attached under another name" do
+      disk =
+        [adapter: Memory]
+        |> Fil.disk()
+        |> Fil.attach(:thumbs, {Thumbnails, :call}, variants: [small: [width: 100]])
+
+      assert Thumbnails.variant(disk, "a.jpg", :small).path == "thumbnails/small/a.jpg"
     end
   end
 
@@ -409,6 +456,7 @@ defmodule Fil.Plugin.ThumbnailsTest do
       assert_raise ArgumentError, ~r/invalid variant name :Small/, fn -> disk(variants: [Small: [width: 100]]) end
       assert_raise ArgumentError, ~r/invalid variant name :"a\/b"/, fn -> disk(variants: ["a/b": [width: 100]]) end
       assert_raise NimbleOptions.ValidationError, ~r/:variant_path/, fn -> disk(variant_path: "thumbnails") end
+      assert_raise NimbleOptions.ValidationError, ~r/:extensions/, fn -> disk(extensions: ~w(.jpg .svg)) end
     end
 
     test "are validated on the first write of a disk from config" do

@@ -16,7 +16,7 @@ defmodule Fil.PlugTest do
     disk =
       context
       |> Fil.DiskHelper.disk()
-      |> URL.attach(base_url: @base_url, secret: "secret")
+      |> URL.attach(base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
 
     {:ok, disk: disk}
   end
@@ -61,6 +61,23 @@ defmodule Fil.PlugTest do
       end
 
       assert Fil.read(disk, "avatars/a.png") == {:ok, "png"}
+    end
+
+    test "query names with brackets are names of their own", %{disk: disk} do
+      {:ok, _} = Fil.write(disk, "a.txt", "hello")
+      {:ok, download} = Fil.signed_url(disk, "a.txt", disposition: :inline, query: [{"disposition[x]", "y"}])
+
+      get = PlugHelper.request(:get, download, disk)
+      assert {get.status, get_resp_header(get, "content-disposition")} == {200, ["inline"]}
+
+      {:ok, %{url: upload}} = Fil.signed_upload(disk, "b.txt", size: 3, query: [{"size[w]", "1"}])
+
+      put =
+        upload
+        |> PlugHelper.put("abc", [{"content-length", "3"}])
+        |> PlugHelper.call(disk)
+
+      assert put.status == 200
     end
 
     test "an upload that doesn't match its URL is a 403 and writes nothing", %{disk: disk} do
@@ -111,7 +128,8 @@ defmodule Fil.PlugTest do
       {:ok, url} = Fil.signed_url(disk, "a.txt", expires_in: 1)
 
       # Signed with an expiry in the past: the same signature a URL gets once its time is up.
-      expired = URL.sign(@base_url, URL.secret(disk), "a.txt", expires_in: -1)
+      a_second_ago = DateTime.add(DateTime.utc_now(), -1)
+      expired = URL.sign(@base_url, URL.secret(disk), "a.txt", expires_at: a_second_ago)
 
       assert PlugHelper.request(:get, url, disk).status == 200
 
@@ -149,6 +167,31 @@ defmodule Fil.PlugTest do
 
       assert PlugHelper.request(:get, String.replace(plain, "&signature", "&v=2&signature"), disk).status == 403
       assert PlugHelper.request(:get, String.replace(plain, "expires=", "expires=1&expires="), disk).status == 403
+    end
+
+    test "a download is private to caches, whatever cache-control the application set", %{disk: disk} do
+      {:ok, _} = Fil.write(disk, "a.txt", "0123456789")
+      {:ok, stat} = Fil.stat(disk, "a.txt")
+      {:ok, url} = Fil.signed_url(disk, "a.txt")
+      %URI{path: path, query: query} = URI.parse(url)
+
+      for {method, headers, status} <- [
+            {:get, [], 200},
+            {:head, [], 200},
+            {:get, [{"range", "bytes=2-4"}], 206},
+            {:get, [{"if-none-match", ~s("#{stat.etag}")}], 304}
+          ] do
+        # The `cache-control` is set as a pipeline in front of the plug might.
+        conn =
+          method
+          |> conn(path <> "?" <> query)
+          |> Map.update!(:req_headers, &(headers ++ &1))
+          |> put_resp_header("cache-control", "public, max-age=3600")
+          |> PlugHelper.call(disk)
+
+        assert {conn.status, get_resp_header(conn, "cache-control")} ==
+                 {status, ["max-age=0, private, must-revalidate"]}
+      end
     end
 
     test "a missing file is a 404", %{disk: disk} do
@@ -666,6 +709,23 @@ defmodule Fil.PlugTest do
       assert tampered.status == 200
       assert get_resp_header(tampered, "content-disposition") == []
     end
+
+    test "keeps the cache-control the application set, signed or not", %{disk: disk} do
+      {:ok, _} = Fil.write(disk, "avatars/1.png", "png")
+      {:ok, url} = Fil.signed_url(disk, "avatars/1.png")
+      %URI{path: path, query: query} = URI.parse(url)
+      opts = Fil.Plug.init(at: "/storage", disk: disk, public: true)
+
+      for target <- [path, path <> "?" <> query] do
+        conn =
+          :get
+          |> conn(target)
+          |> put_resp_header("cache-control", "public, max-age=3600")
+          |> Fil.Plug.call(opts)
+
+        assert {conn.status, get_resp_header(conn, "cache-control")} == {200, ["public, max-age=3600"]}
+      end
+    end
   end
 
   describe "at:" do
@@ -1065,7 +1125,7 @@ defmodule Fil.PlugTest.OneDisk do
     local =
       [adapter: Fil.Adapter.Local, root: tmp_dir]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "local-secret")
+      |> URL.attach(base_url: @base_url, secret: "local-secret-of-at-least-32-bytes")
 
     {:ok, local: local, memory: memory()}
   end
@@ -1074,7 +1134,7 @@ defmodule Fil.PlugTest.OneDisk do
   def memory do
     [adapter: Fil.Adapter.Memory, root: "uploads"]
     |> Fil.disk()
-    |> URL.attach(base_url: @base_url, secret: "memory-secret")
+    |> URL.attach(base_url: @base_url, secret: "memory-secret-of-at-least-32-bytes")
   end
 
   def nope, do: :nope
@@ -1128,6 +1188,46 @@ defmodule Fil.PlugTest.OneDisk do
 
     assert conn.status == 422
     assert File.ls!(tmp_dir) == []
+  end
+
+  describe "Fil.Plugin.URL attached under another name" do
+    test "serves its signed URLs and uploads", %{tmp_dir: tmp_dir} do
+      disk =
+        [adapter: Fil.Adapter.Local, root: tmp_dir]
+        |> Fil.disk()
+        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret-of-at-least-32-bytes")
+
+      assert Fil.Disk.upload_binding(disk) == :fil_plug
+
+      {:ok, %{url: upload}} = Fil.signed_upload(disk, "a.txt", size: 5)
+
+      put =
+        upload
+        |> PlugHelper.put("hello", [{"content-length", "5"}])
+        |> PlugHelper.call(disk)
+
+      assert put.status == 200
+
+      {:ok, download} = Fil.signed_url(disk, "a.txt")
+      get = PlugHelper.request(:get, download, disk)
+      assert {get.status, get.resp_body} == {200, "hello"}
+    end
+
+    test "verifies with the secret of the first of two", %{tmp_dir: tmp_dir} do
+      disk =
+        [adapter: Fil.Adapter.Local, root: tmp_dir]
+        |> Fil.disk()
+        |> Fil.attach(:signer, {URL, :call}, base_url: @base_url, secret: "signer-secret-of-at-least-32-bytes")
+        |> URL.attach(base_url: @base_url, secret: "second-secret-of-at-least-32-bytes")
+
+      {:ok, _} = Fil.write(disk, "a.txt", "a")
+      {:ok, url} = Fil.signed_url(disk, "a.txt")
+      in_a_minute = DateTime.add(DateTime.utc_now(), 60)
+      second = URL.sign(@base_url, "second-secret-of-at-least-32-bytes", "a.txt", expires_at: in_a_minute)
+
+      assert PlugHelper.request(:get, url, disk).status == 200
+      assert PlugHelper.request(:get, second, disk).status == 403
+    end
   end
 
   describe "with Fil.Plugin.Validation" do
@@ -1221,7 +1321,7 @@ defmodule Fil.PlugTest.OneDisk do
         req_options: [plug: {Req.Test, __MODULE__}]
       ]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "s3-secret")
+      |> URL.attach(base_url: @base_url, secret: "s3-disk-secret-of-at-least-32-bytes")
 
     {:ok, url} = Fil.signed_url(disk, "q3.pdf")
     assert String.starts_with?(url, @base_url)
@@ -1345,7 +1445,7 @@ defmodule Fil.PlugTest.OneDisk do
         req_options: [plug: {Req.Test, __MODULE__}]
       ]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "s3-secret")
+      |> URL.attach(base_url: @base_url, secret: "s3-disk-secret-of-at-least-32-bytes")
 
     {:ok, %{url: url}} = Fil.signed_upload(disk, "big.bin")
 
@@ -1359,6 +1459,39 @@ defmodule Fil.PlugTest.OneDisk do
     assert_received {:part, "1", 5_242_880}
     assert_received {:abort, "DELETE", "uploadId=UP"}
     Req.Test.verify!(__MODULE__)
+  end
+
+  test "serves under an at: path with characters that need percent-encoding" do
+    disk =
+      [adapter: Fil.Adapter.Memory]
+      |> Fil.disk()
+      |> URL.attach(base_url: "http://localhost/my%20files", secret: "test-secret-of-at-least-32-bytes")
+
+    {:ok, _} = Fil.write(disk, "a.txt", "a")
+    {:ok, url} = Fil.signed_url(disk, "a.txt")
+    uri = URI.parse(url)
+
+    signed =
+      :get
+      |> conn(uri.path <> "?" <> uri.query)
+      |> Fil.Plug.call(Fil.Plug.init(at: "/my files", disk: disk))
+
+    assert {signed.status, signed.resp_body} == {200, "a"}
+
+    for {at, path} <- [{"/my files", "/my%20files"}, {"/my%20files", "/my%20files"}, {"/100%", "/100%25"}] do
+      public =
+        :get
+        |> conn(path <> "/a.txt")
+        |> Fil.Plug.call(Fil.Plug.init(at: at, disk: disk, public: true))
+
+      assert {public.status, public.resp_body} == {200, "a"}, "at: #{at}"
+    end
+
+    # Not valid percent-encoding, so compared as written.
+    assert :get
+           |> conn("/my%zz/a.txt")
+           |> Fil.Plug.call(Fil.Plug.init(at: "/my%zz", disk: disk, public: true))
+           |> Map.fetch!(:halted)
   end
 
   test "passes requests for a disk that doesn't sign URLs through", %{tmp_dir: tmp_dir} do
@@ -1376,7 +1509,7 @@ defmodule Fil.PlugTest.OneDisk do
   describe "public: true" do
     test "serves downloads without a signature, on a disk with or without the plugin", %{tmp_dir: tmp_dir} do
       plain = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
-      signing = URL.attach(plain, base_url: @base_url, secret: "secret")
+      signing = URL.attach(plain, base_url: @base_url, secret: "test-secret-of-at-least-32-bytes")
       {:ok, _} = Fil.write(plain, "avatars/1.png", "png")
 
       for disk <- [plain, signing] do
@@ -1398,6 +1531,17 @@ defmodule Fil.PlugTest.OneDisk do
 
       assert PlugHelper.public_request(:get, "/storage/../secret.txt", disk).status == 404
       assert PlugHelper.public_request(:get, "/storage/%2E%2E/secret.txt", disk).status == 404
+    end
+
+    test "a FIFO is a 404, and send_file returns the error", %{tmp_dir: tmp_dir, local: disk} do
+      {_output, 0} = System.cmd("mkfifo", [Path.join(tmp_dir, "pipe")], env: [])
+
+      assert PlugHelper.public_request(:head, "/storage/pipe", disk).status == 404
+
+      assert {:error, %Fil.NotFoundError{}} =
+               :get
+               |> conn("/pipe")
+               |> Fil.Plug.send_file(disk, "pipe")
     end
 
     test "uploads still need a signed URL", %{tmp_dir: tmp_dir, memory: signing} do
@@ -1469,7 +1613,7 @@ defmodule Fil.PlugTest.OneDisk do
     disk =
       [adapter: Fil.Adapter.Memory, root: "inline", signed_url: [disposition: :inline]]
       |> Fil.disk()
-      |> URL.attach(base_url: @base_url, secret: "inline-secret")
+      |> URL.attach(base_url: @base_url, secret: "inline-secret-of-at-least-32-bytes")
 
     {:ok, _} = Fil.write(disk, "page.html", "<h1>Hi</h1>")
     {:ok, url} = Fil.signed_url(disk, "page.html")

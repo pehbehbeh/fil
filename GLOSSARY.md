@@ -34,7 +34,7 @@ by `Fil.AdapterCase` on every adapter except `Fil.Adapter.Null` and the read-onl
 
 **Path**:
 The name of a file or directory relative to the disk root, which `Fil` normalizes and refuses when it would leave the
-root.
+root or contains a control character.
 _Avoid_: prefix, key
 
 **Directory**:
@@ -69,6 +69,13 @@ _Avoid_: request
 **Scan**:
 A look at content or a result without changing it (`Fil.Op.scan_content/4`, `Fil.Op.scan_result/4`). A scan refuses
 content by raising `Fil.InvalidContentError`.
+
+## URLs
+
+**Window**:
+A time span in which every signed URL for the same file is the same, so a browser can cache what it downloads. Each URL
+stays valid for its own minimum time after the window ends.
+_Avoid_: cache window, bucket
 
 ## Uploads
 

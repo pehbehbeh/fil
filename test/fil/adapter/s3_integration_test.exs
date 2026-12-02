@@ -30,14 +30,18 @@ defmodule Fil.Adapter.S3IntegrationTest do
     {:ok, bucket: bucket}
   end
 
+  def fil_disk(context), do: disk(context, root(context))
+
+  def fil_nested_disk(context), do: disk(context, root(context) <> "/nested")
+
   # The smallest part size S3 allows, so the conformance suite's large streams (`Fil.AdapterCase.large/0`) are
   # uploaded in parts.
-  def fil_disk(%{bucket: bucket} = context) do
+  defp disk(%{bucket: bucket}, root) do
     Fil.disk(
       [
         adapter: S3,
         bucket: bucket,
-        root: root(context),
+        root: root,
         endpoint: Emulator.url(:s3),
         path_style: true,
         part_size: 5_242_880
@@ -66,6 +70,47 @@ defmodule Fil.Adapter.S3IntegrationTest do
         )
 
       assert {:error, %Fil.AccessDeniedError{reason: "SignatureDoesNotMatch"}} = Fil.read(disk, "nope.txt")
+    end
+  end
+
+  describe "create_bucket/2" do
+    test "creates a bucket anyone can read objects from, and leaves it alone the second time" do
+      bucket = Emulator.unique_name("fil-create")
+      on_exit(fn -> Emulator.delete_s3_bucket(bucket) end)
+
+      disk =
+        Fil.disk(
+          [adapter: S3, bucket: bucket, root: "uploads", endpoint: Emulator.url(:s3), path_style: true] ++
+            Emulator.s3_credentials()
+        )
+
+      assert S3.create_bucket!(disk, public_read: true) == disk
+      assert {:ok, ^disk} = S3.create_bucket(disk)
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+
+      {:ok, url} = Fil.url(disk, "a.txt")
+      assert {:ok, %{status: 200, body: "content"}} = Req.get(url, retry: false)
+      assert {:ok, %{status: 403}} = Req.get(Emulator.url(:s3) <> "/#{bucket}?list-type=2", retry: false)
+      assert {:ok, %{status: 403}} = Req.put(url, body: "anonymous", retry: false)
+    end
+
+    test "a bucket name S3 doesn't allow is a configuration error" do
+      disk = Fil.disk([adapter: S3, bucket: "Not_Valid", endpoint: Emulator.url(:s3)] ++ Emulator.s3_credentials())
+
+      assert {:error, %Fil.ConfigurationError{reason: "InvalidBucketName"}} = S3.create_bucket(disk)
+    end
+  end
+
+  describe "rm_rf/2" do
+    test "removes a file named like the directory and the directory, not a sibling", %{disk: disk} do
+      assert {:ok, _} = Fil.write(disk, "trash", "file")
+      assert {:ok, _} = Fil.write(disk, "trash-1", "sibling")
+      assert {:ok, _} = Fil.write(disk, "trash/a.txt", "a")
+
+      assert Fil.rm_rf(disk, "trash") == {:ok, 2}
+      refute Fil.exists?(disk, "trash")
+      refute Fil.exists?(disk, "trash/a.txt")
+      assert Fil.read(disk, "trash-1") == {:ok, "sibling"}
     end
   end
 

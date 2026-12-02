@@ -9,9 +9,9 @@ defmodule Fil.Plugin.URL do
               """
             ],
             secret: [
-              type: :string,
+              type: {:custom, __MODULE__, :validate_secret, []},
               doc: """
-              The key URLs are signed with. Use at least 32 random bytes (`mix phx.gen.secret` prints 64). `Fil.Plug`
+              The key URLs are signed with, at least 32 random bytes (`mix phx.gen.secret` prints 64). `Fil.Plug`
               reads it from the disk, so it's only configured here. Without it, the plugin only builds public URLs, and
               `Fil.signed_url/3` goes to the adapter.
               """
@@ -77,21 +77,38 @@ defmodule Fil.Plugin.URL do
   @spec base_url(Fil.Disk.t()) :: String.t() | nil
   def base_url(%Fil.Disk{} = disk), do: option(disk, :base_url)
 
-  defp option(%Fil.Disk{plugins: plugins}, name) do
-    case List.keyfind(plugins, __MODULE__, 0) do
-      {__MODULE__, _callback, opts} -> Keyword.get(opts, name)
-      nil -> nil
+  # Validated on every lookup: entries from config are only validated in `call/3`, which `Fil.Plug` never runs.
+  defp option(%Fil.Disk{} = disk, name) do
+    case Fil.Disk.plugin_opts(disk, __MODULE__) do
+      nil ->
+        nil
+
+      opts ->
+        opts
+        |> NimbleOptions.validate!(@schema)
+        |> Keyword.get(name)
     end
   end
 
   @doc false
+  @spec validate_secret(term()) :: {:ok, String.t()} | {:error, String.t()}
+  def validate_secret(secret) when is_binary(secret) and byte_size(secret) >= 32, do: {:ok, secret}
+  def validate_secret(secret) when is_binary(secret), do: {:error, "expected :secret to have at least 32 bytes"}
+  def validate_secret(other), do: {:error, "expected :secret to be a string, got: #{inspect(other)}"}
+
+  @doc false
   # Builds a signed URL for `path` under `base_url`. The URL path is signed exactly as it's sent, so `Fil.Plug` can
-  # verify `conn.request_path` without knowing where it's mounted or which disk root the URL was built for. `:expires`
-  # (Unix seconds) replaces the expiry from `:expires_in`, for a caller that needs to know it.
+  # verify `conn.request_path` without knowing where it's mounted or which disk root the URL was built for. `Fil` has
+  # computed `:expires_at`, at most 7 days after the signing time.
   @spec sign(String.t(), String.t(), String.t(), keyword()) :: String.t()
   def sign(base_url, secret, path, opts) do
     method = Keyword.get(opts, :method, :get)
-    expires = Keyword.get_lazy(opts, :expires, fn -> System.os_time(:second) + Keyword.get(opts, :expires_in, 900) end)
+
+    expires =
+      opts
+      |> Keyword.fetch!(:expires_at)
+      |> DateTime.to_unix()
+
     base_url = String.trim_trailing(base_url, "/")
     url_path = (URI.parse(base_url).path || "") <> "/" <> URL.encode_path(path)
     params = signed_params(opts)
@@ -160,7 +177,6 @@ defmodule Fil.Plugin.URL do
 
   def call(op, next, _opts), do: next.(op)
 
-  # `Fil` has validated `:expires_in` (at most 7 days).
   defp signed_url(op, base_url, secret) do
     with {:ok, path} <- normalize(op.path), do: {:ok, sign(base_url, secret, path, op.options)}
   end
@@ -168,13 +184,16 @@ defmodule Fil.Plugin.URL do
   # `Fil.Plug` takes the `content-type` and `if_exists` from the signed URL, so the headers are only what a client
   # sends to S3 too.
   defp signed_upload(op, base_url, secret) do
-    expires = System.os_time(:second) + Keyword.get(op.options, :expires_in, 900)
-
     with {:ok, path} <- normalize(op.path) do
-      url = sign(base_url, secret, path, [method: :put, expires: expires] ++ op.options)
-      expires_at = DateTime.from_unix!(expires)
-
-      {:ok, %{method: :put, url: url, headers: upload_headers(op.options), fields: [], expires_at: expires_at}}
+      {:ok,
+       %{
+         method: :put,
+         url: sign(base_url, secret, path, [method: :put] ++ op.options),
+         headers: upload_headers(op.options),
+         fields: [],
+         signed_at: Keyword.fetch!(op.options, :signed_at),
+         expires_at: Keyword.fetch!(op.options, :expires_at)
+       }}
     end
   end
 
@@ -186,9 +205,12 @@ defmodule Fil.Plugin.URL do
   end
 
   # An earlier plugin may have rewritten the path, so it's checked again, like `Fil` does before the adapter.
+  # The plugin answers before the adapter, so it refuses the root as `Fil.Op` does (see `Fil.Adapter`).
   defp normalize(path) do
-    with {:error, :ebadpath} <- Fil.Support.Path.normalize(path) do
-      {:error, %Fil.InvalidPathError{reason: :ebadpath}}
+    case Fil.Support.Path.normalize(path) do
+      {:ok, "."} -> {:error, %Fil.InvalidPathError{reason: :eisdir, path: "."}}
+      {:ok, path} -> {:ok, path}
+      {:error, :ebadpath} -> {:error, %Fil.InvalidPathError{reason: :ebadpath}}
     end
   end
 

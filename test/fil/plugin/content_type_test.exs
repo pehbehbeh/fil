@@ -47,6 +47,31 @@ defmodule Fil.Plugin.ContentTypeTest do
     assert sent_content_type(fn -> Fil.write(disk(), "a.pdf", "x", content_type: "text/plain") end) == "text/plain"
   end
 
+  @tag :tmp_dir
+  test "a copy across disks keeps the source's content type and sets one without it", %{tmp_dir: tmp_dir} do
+    Fil.Adapter.Memory.checkout()
+    source = Fil.disk(adapter: Fil.Adapter.Memory, root: "source")
+    assert {:ok, image} = Fil.write(source, "image.bin", "PNG", content_type: "image/png")
+
+    assert sent_content_type(fn -> Fil.cp(image, Fil.ref(disk(), "image.pdf")) end) == "image/png"
+
+    assert sent_content_type(fn -> Fil.cp(image, Fil.ref(disk(), "image.pdf"), content_type: "text/plain") end) ==
+             "text/plain"
+
+    assert {:ok, stream} = Fil.stream(image)
+
+    assert sent_content_type(fn -> Fil.write(disk(), "image.pdf", stream, content_type: "text/plain") end) ==
+             "text/plain"
+
+    assert sent_content_type(fn -> Fil.rename(image, Fil.ref(disk(), "image.pdf"), content_type: "text/plain") end) ==
+             "text/plain"
+
+    # The local filesystem stores no content type.
+    local = Fil.disk(adapter: Fil.Adapter.Local, root: tmp_dir)
+    assert {:ok, report} = Fil.write(local, "report.bin", "%PDF")
+    assert sent_content_type(fn -> Fil.cp(report, Fil.ref(disk(), "report.pdf")) end) == "application/pdf"
+  end
+
   test "leaves other operations alone" do
     assert sent_content_type(fn -> Fil.read(disk(), "a.pdf") end) == nil
   end

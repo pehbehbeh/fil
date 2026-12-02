@@ -22,6 +22,7 @@ defmodule Fil.Adapter.AzureBlobTest do
         account_key: @account_key,
         public_endpoint: "http://localhost:10000/acct",
         block_size: 2 * @mib,
+        stream_idle_timeout: 1_000,
         req_options: [receive_timeout: 1_000]
       ]
 
@@ -68,6 +69,14 @@ defmodule Fil.Adapter.AzureBlobTest do
     test "rejects an endpoint that is not a URL" do
       assert_raise ArgumentError, ~r/invalid_option/, fn ->
         Fil.disk(adapter: AzureBlob, account: "acct", container: "c", endpoint: "localhost:10000")
+      end
+    end
+
+    test "rejects a stream_idle_timeout that isn't a positive integer or :infinity" do
+      for timeout <- [-1, 0, 1.5] do
+        assert_raise ArgumentError, ~r/invalid value for :stream_idle_timeout/, fn ->
+          Fil.disk(adapter: AzureBlob, account: "acct", container: "c", stream_idle_timeout: timeout)
+        end
       end
     end
 
@@ -146,6 +155,70 @@ defmodule Fil.Adapter.AzureBlobTest do
       stub([{:error, :econnrefused}])
 
       assert {:error, %Fil.UnavailableError{reason: :econnrefused}} = Fil.read(disk(), "a.txt")
+    end
+
+    test "no free connection in the pool is unavailable" do
+      %{endpoint: endpoint, req_options: req_options} = Fil.PoolHelper.exhaust(__MODULE__.Finch)
+      disk = disk(endpoint: endpoint <> "/acct", req_options: req_options)
+
+      assert {:error, %Fil.UnavailableError{reason: :pool_timeout, op: :stat, path: "a.txt", disk: ^disk}} =
+               Fil.stat(disk, "a.txt")
+    end
+  end
+
+  describe "create_container/2" do
+    test "creates the disk's container with Create Container and returns the disk" do
+      stub([response(201)])
+      uploads = disk(root: "uploads")
+
+      assert AzureBlob.create_container(uploads) == {:ok, uploads}
+
+      request = request!()
+      assert {request.method, request.request_path, request.query_string} == {"PUT", "/c", "restype=container"}
+      assert header(request, "authorization") =~ ~r"^SharedKey acct:"
+      assert header(request, "x-ms-blob-public-access") == nil
+    end
+
+    test "public_access: sends the access level" do
+      for level <- [:blob, :container] do
+        stub([response(201)])
+
+        assert {:ok, _disk} = AzureBlob.create_container(disk(), public_access: level)
+        assert header(request!(), "x-ms-blob-public-access") == Atom.to_string(level)
+      end
+    end
+
+    test "a container that already exists is created" do
+      stub([response(409, error_xml("ContainerAlreadyExists"), [{"x-ms-error-code", "ContainerAlreadyExists"}])])
+
+      assert {:ok, _disk} = AzureBlob.create_container(disk())
+    end
+
+    test "returns the mapped error with only its reason" do
+      for {code, error} <- [
+            {"ContainerBeingDeleted", Fil.UnavailableError},
+            {"AuthorizationPermissionMismatch", Fil.AccessDeniedError},
+            {"InvalidResourceName", Fil.ConfigurationError}
+          ] do
+        stub([response(409, "", [{"x-ms-error-code", code}])])
+
+        assert {:error, %^error{reason: ^code, op: nil, path: nil, disk: nil}} = AzureBlob.create_container(disk())
+      end
+    end
+
+    test "the bang variant returns the disk or raises the error" do
+      stub([response(201)])
+      assert AzureBlob.create_container!(disk()) == disk()
+
+      stub([response(403, "", [{"x-ms-error-code", "AuthenticationFailed"}])])
+      assert_raise Fil.AccessDeniedError, fn -> AzureBlob.create_container!(disk()) end
+    end
+
+    test "raises for another adapter or an unknown option" do
+      memory = Fil.disk(adapter: Fil.Adapter.Memory)
+      assert_raise ArgumentError, ~r/Fil.Adapter.AzureBlob/, fn -> AzureBlob.create_container(memory) end
+
+      assert_raise NimbleOptions.ValidationError, fn -> AzureBlob.create_container(disk(), public_access: :all) end
     end
   end
 
@@ -252,6 +325,13 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert length(requests()) == 4
     end
 
+    test "a commit whose blocks another upload to the same path discarded is a conflict" do
+      stub([response(201), response(201), response(400, error_xml("InvalidBlockList"))])
+
+      assert {:error, %Fil.ConflictError{op: :write, path: "big.bin", reason: "InvalidBlockList"}} =
+               Fil.write(blocks_disk(), "big.bin", large_chunks())
+    end
+
     test "a stream that raises commits nothing" do
       stub([response(201)])
 
@@ -309,6 +389,20 @@ defmodule Fil.Adapter.AzureBlobTest do
 
       assert Enum.to_list(stream) == ["con", "tent"]
       assert [%{method: "GET", assigns: %{label: {AzureBlob, :stream, "a.txt"}}}] = requests()
+    end
+
+    test "a reader idle for longer than :stream_idle_timeout gets Fil.UnavailableError on its next read" do
+      disk = disk(stream_idle_timeout: 50)
+      stub([response(200, "", [{"content-length", "3"}]), response(200, ["a", "b", "c"])])
+
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      error =
+        assert_raise Fil.UnavailableError, fn ->
+          Enum.each(stream, fn "a" -> Process.sleep(200) end)
+        end
+
+      assert {error.op, error.path, error.disk, error.reason} == {:read, "a.txt", disk, :idle_timeout}
     end
 
     test "an empty range downloads nothing" do
@@ -389,6 +483,18 @@ defmodule Fil.Adapter.AzureBlobTest do
 
       assert {:ok, %Fil.Stat{type: :directory}} = Fil.stat(disk(), "docs")
     end
+
+    test "an empty directory of a hierarchical namespace is a directory for dir?" do
+      stub([response(200, list_xml([], [])), response(200, "", [{"x-ms-meta-hdi_isfolder", "true"}])])
+      assert Fil.dir?(disk(), "docs")
+      assert [%{method: "GET"}, %{method: "HEAD", request_path: "/c/docs"}] = requests()
+
+      stub([response(200, list_xml([], [])), response(200, "", [{"content-length", "1"}])])
+      refute Fil.dir?(disk(), "docs")
+
+      stub([response(200, list_xml([], [])), response(404, "", [{"x-ms-error-code", "BlobNotFound"}])])
+      refute Fil.dir?(disk(), "docs")
+    end
   end
 
   describe "ls/2" do
@@ -415,6 +521,57 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert Enum.map(listed, & &1.path) == ["a", "a/b", "d"]
 
       assert query(request!())["delimiter"] == nil
+    end
+
+    test "decodes the names Azure marks as encoded, and only those" do
+      blobs = """
+      <Blob><Name Encoded="true">a%25b.txt</Name><Properties><Content-Length>1</Content-Length></Properties></Blob>\
+      <Blob><Name>c%20d.txt</Name><Properties><Content-Length>1</Content-Length></Properties></Blob>\
+      <BlobPrefix><Name Encoded="true">sub%20dir/</Name></BlobPrefix>
+      """
+
+      stub([response(200, "<EnumerationResults><Blobs>#{blobs}</Blobs><NextMarker/></EnumerationResults>")])
+
+      assert {:ok, listed} = Fil.ls(disk(), ".")
+      assert Enum.map(listed, & &1.path) == ["a%b.txt", "c%20d.txt", "sub dir"]
+    end
+
+    test "lists a name that's a file and a directory once per type" do
+      stub([response(200, list_xml(["dir/x"], ["dir/x/"]))])
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :regular}, {"dir/x", :directory}]
+    end
+
+    test "a wildcard finds the files under a directory named like a file" do
+      stub([response(200, list_xml(["dir/x"], ["dir/x/"])), response(200, list_xml(["dir/x/y"], []))])
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "dir/*/y")
+      assert Enum.map(refs, & &1.path) == ["dir/x/y"]
+    end
+
+    test "lists a directory of a hierarchical namespace once" do
+      stub([response(200, list_xml([{"dir/x", [{"hdi_isfolder", "true"}]}], ["dir/x/"]))])
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :directory}]
+    end
+
+    test "leaves out names with an empty segment or a leading slash, so no ref names another blob" do
+      stub([
+        response(200, list_xml(["lead"], ["/", "dir/"])),
+        response(200, list_xml(["dir/x"], ["dir//"])),
+        response(200, list_xml(["/lead", "dir//x", "dir/x", "lead"], []))
+      ])
+
+      assert {:ok, refs} = Fil.ls(disk(), ".")
+      assert Enum.map(refs, & &1.path) == ["dir", "lead"]
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, & &1.path) == ["dir/x"]
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "**")
+      assert Enum.map(refs, & &1.path) == ["dir", "dir/x", "lead"]
     end
 
     test "an unreadable listing is unavailable" do
@@ -460,14 +617,10 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert {:error, %Fil.AlreadyExistsError{path: "c.txt"}} = Fil.cp(disk(), "a.txt", "c.txt", if_exists: :error)
     end
 
-    test "a move copies, then deletes the source, but a move onto itself only copies" do
+    test "a move copies, then deletes the source" do
       stub([response(202, "", [{"x-ms-copy-status", "success"}]), response(202)])
       assert {:ok, _} = Fil.rename(disk(), "a.txt", "b.txt")
       assert Enum.map(requests(), & &1.method) == ["PUT", "DELETE"]
-
-      stub([response(202, "", [{"x-ms-copy-status", "success"}])])
-      assert {:ok, _} = Fil.rename(disk(), "a.txt", "a.txt")
-      assert Enum.map(requests(), & &1.method) == ["PUT"]
     end
   end
 
@@ -488,21 +641,31 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert [_list, %{request_path: "/c/r/a.txt"}] = requests()
     end
 
-    test "removes the blobs under the prefix, not its siblings and not directories of a hierarchical namespace" do
+    test "removes the blob named like the directory and the blobs under it, not hierarchical namespace directories" do
       folder = {"r/docs/sub", [{"hdi_isfolder", "true"}]}
 
       stub([
-        response(200, list_xml(["r/docs", "r/docs/a.txt", folder, "r/docs.txt"], [])),
+        response(200, "", [{"content-length", "1"}]),
         response(202),
+        response(200, list_xml(["r/docs/a.txt", folder], [])),
         response(202)
       ])
 
       root = disk(root: "r")
       assert Fil.rm_rf(root, "docs") == {:ok, 2}
 
-      [list | deletes] = requests()
-      assert query(list)["prefix"] == "r/docs"
-      assert Enum.map(deletes, & &1.request_path) == ["/c/r/docs", "/c/r/docs/a.txt"]
+      [file, first, list, second] = requests()
+      assert {file.method, file.request_path} == {"HEAD", "/c/r/docs"}
+      assert query(list)["prefix"] == "r/docs/"
+      assert Enum.map([first, second], & &1.request_path) == ["/c/r/docs", "/c/r/docs/a.txt"]
+    end
+
+    test "keeps the directory itself on a hierarchical namespace" do
+      stub([response(200, "", [{"x-ms-meta-hdi_isfolder", "true"}]), response(200, list_xml([], []))])
+
+      root = disk(root: "r")
+      assert Fil.rm_rf(root, "docs") == {:ok, 0}
+      assert length(requests()) == 2
     end
   end
 
@@ -531,6 +694,27 @@ defmodule Fil.Adapter.AzureBlobTest do
 
       expected = sas_signature("r", query["se"], "/blob/acct/c/r/a b.pdf", "https", query["rscd"])
       assert query["sig"] == expected
+    end
+
+    test "expires expires_in after the end of the window, or after signed_at, without a start time" do
+      {window_start, url} =
+        Fil.WindowHelper.within(3600, fn -> Fil.signed_url!(disk(), "logo.png", window: 3600, expires_in: 1800) end)
+
+      windowed = url_query(url)
+      now = DateTime.utc_now(:second)
+      signed_at = DateTime.add(now, -60)
+
+      at_signed_at =
+        disk()
+        |> Fil.signed_url!("logo.png", signed_at: signed_at, expires_in: 300)
+        |> url_query()
+
+      assert {:ok, windowed_expiry, 0} = DateTime.from_iso8601(windowed["se"])
+      assert DateTime.to_unix(windowed_expiry) == window_start + 3600 + 1800
+      assert {:ok, expiry, 0} = DateTime.from_iso8601(at_signed_at["se"])
+      assert expiry == DateTime.add(signed_at, 300)
+      refute Map.has_key?(windowed, "st")
+      refute Map.has_key?(at_signed_at, "st")
     end
 
     test "leaves the protocol open on an http endpoint" do
@@ -576,6 +760,11 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert {:error, %Fil.UnsupportedError{op: :signed_upload, reason: :unsigned_query}} =
                Fil.signed_upload(disk(), "a.txt", query: [{"v", "1"}])
     end
+  end
+
+  test "refuses to sign a path with a newline" do
+    assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_upload(disk(), "a\n\nb.png")
+    assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.signed_url(disk(), "a\n\nb.png", expires_in: 60)
   end
 
   defp disk(opts \\ []) do

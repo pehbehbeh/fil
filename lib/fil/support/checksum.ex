@@ -105,7 +105,8 @@ defmodule Fil.Support.Checksum do
   @doc "The checksum of a file, read in chunks so large files don't have to fit in memory."
   @spec digest_file(algorithm(), Path.t()) :: {:ok, String.t()} | {:error, File.posix()}
   def digest_file(algorithm, path) do
-    with {:ok, {:ok, state}} <- File.open(path, [:read, :binary, :raw], &fold(&1, init(algorithm))) do
+    with {:ok, result} <- File.open(path, [:read, :binary, :raw], &fold(&1, init(algorithm))),
+         {:ok, state} <- result do
       {:ok, final(state)}
     end
   end

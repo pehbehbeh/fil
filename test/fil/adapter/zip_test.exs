@@ -185,9 +185,9 @@ defmodule Fil.Adapter.ZipTest do
       disk = zip_disk(archives, bytes)
       %Fil.Disk{adapter: {Zip, state}} = disk
 
-      assert {:ok, _stream, size} = Zip.stream(state, "deflated.txt", [])
+      assert {:ok, _stream, %Fil.Stat{size: size}} = Zip.stream(state, "deflated.txt", [])
       assert size == byte_size(@guide)
-      assert {:ok, _stream, 10} = Zip.stream(state, "deflated.txt", offset: 5, length: 10)
+      assert {:ok, _stream, %Fil.Stat{size: 10}} = Zip.stream(state, "deflated.txt", offset: 5, length: 10)
     end
 
     test "list a directory entry even when it's empty", %{disk: disk} do
@@ -466,6 +466,71 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, "a/b.txt")
     end
 
+    test "with control characters are left out", %{archives: archives} do
+      bytes =
+        ZipHelper.build([
+          %{name: "a\nb.txt", content: "newline"},
+          %{name: "dir\n/c.txt", content: "below"},
+          %{name: "ok.txt", content: "fine"}
+        ])
+
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == ["ok.txt"]
+      assert {:ok, []} = Fil.ls(disk, ".", recursive: true, type: :directory)
+      assert {:error, %Fil.InvalidPathError{reason: :ebadpath}} = Fil.stat(disk, "a\nb.txt")
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "dir")
+    end
+
+    test "longer than 1,024 bytes are left out", %{archives: archives} do
+      long = String.duplicate(String.duplicate("a", 30) <> "/", 34) <> "f.txt"
+      limit = String.duplicate("b", 1024)
+      bytes = ZipHelper.build([%{name: long, content: "long"}, %{name: limit, content: "limit"}])
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == [limit]
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, long)
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, String.duplicate("a", 30))
+    end
+
+    test "with more than 64 levels are left out", %{archives: archives} do
+      limit = String.duplicate("a/", 63) <> "f.txt"
+      deep = String.duplicate("b/", 64) <> "f.txt"
+      deep_directory = String.duplicate("c/", 65)
+
+      bytes =
+        ZipHelper.build([
+          %{name: limit, content: "limit"},
+          %{name: deep, content: "deep"},
+          %{name: deep_directory, content: ""}
+        ])
+
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == [limit]
+      assert {:ok, [top]} = Fil.ls(disk, ".")
+      assert top.path == "a"
+      assert {:ok, [_limit]} = Fil.wildcard(disk, "**/f.txt")
+      assert Fil.read(disk, limit) == {:ok, "limit"}
+      assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, deep)
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "b")
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "c")
+    end
+
+    test "many deep entries don't keep a recursive listing busy", %{archives: archives} do
+      deep = String.duplicate("a/", 505) <> "f.txt"
+      entries = for i <- 1..250, do: %{name: "d#{i}/" <> deep, content: ""}
+      disk = zip_disk(archives, ZipHelper.build(entries))
+
+      {microseconds, listed} = :timer.tc(fn -> Fil.ls(disk, ".", recursive: true) end)
+
+      assert listed == {:ok, []}
+      assert microseconds < 1_000_000
+    end
+
     test "that aren't UTF-8 are read as Latin-1, with the UTF-8 flag or without", %{archives: archives} do
       bytes =
         ZipHelper.build([
@@ -496,7 +561,8 @@ defmodule Fil.Adapter.ZipTest do
       bytes =
         ZipHelper.build([
           %{name: "bzip2.txt", content: "abc", method: 12, data: "BZh"},
-          %{name: "secret.txt", content: "abc", flags: 0x0801},
+          %{name: "ok.txt", content: "fine"},
+          %{name: "secret.txt", content: "abc", flags: 0x0801, data: String.duplicate("x", 12) <> "abc"},
           %{name: "damaged.txt", content: "abc", crc: 1},
           %{name: "damaged-deflated.txt", content: @guide, method: 8, crc: 1}
         ])
@@ -511,6 +577,7 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.UnsupportedError{reason: :encrypted}} = Fil.read(disk, "secret.txt")
       assert {:error, %Fil.UnsupportedError{reason: :encrypted}} = Fil.stream(disk, "secret.txt")
       assert {:ok, %Fil.Stat{size: 3}} = Fil.stat(disk, "bzip2.txt")
+      assert Fil.read(disk, "ok.txt") == {:ok, "fine"}
     end
 
     test "with a wrong CRC-32 fail whole, also as a stream", %{disk: disk} do
@@ -581,6 +648,25 @@ defmodule Fil.Adapter.ZipTest do
 
       assert {:error, %Fil.ChecksumMismatchError{reason: {:bad_entry, :local_header}}} = Fil.read(disk, "a.txt")
       assert {:ok, %Fil.Stat{size: 3}} = Fil.stat(disk, "a.txt")
+    end
+
+    test "with a local header that moves the content past the entry fail for that entry, also in parts",
+         %{archives: archives} do
+      bytes = ZipHelper.build([%{name: "a.txt", content: "abcdefgh"}, %{name: "b.txt", content: "secret"}])
+
+      # The extra field length of the first local header, which only shifts where the content starts: onto the next
+      # entry, into the central directory, past the end of the archive.
+      for extra_length <- [1, 43, 60_000] do
+        <<header::binary-size(28), _extra_length::16, rest::binary>> = bytes
+        disk = zip_disk(archives, <<header::binary, extra_length::16-little, rest::binary>>, "#{extra_length}.zip")
+        reason = {:bad_entry, :local_header}
+
+        assert {:error, %Fil.ChecksumMismatchError{reason: ^reason}} = Fil.read(disk, "a.txt", offset: 1, length: 7)
+        assert {:error, %Fil.ChecksumMismatchError{reason: ^reason}} = Fil.stream(disk, "a.txt", offset: 1, length: 7)
+        assert {:error, %Fil.ChecksumMismatchError{reason: ^reason}} = Fil.read(disk, "a.txt")
+        assert_raise Fil.ChecksumMismatchError, fn -> Fil.stream!(disk, "a.txt", offset: 1, length: 7) end
+        assert Fil.read(disk, "b.txt") == {:ok, "secret"}
+      end
     end
 
     test "whose central directory ends past the end record are damaged", %{archives: archives} do
@@ -683,6 +769,20 @@ defmodule Fil.Adapter.ZipTest do
       assert {:error, %Fil.AccessDeniedError{op: :cp}} = Fil.cp(archive, Fil.ref(disk, "c.zip"))
       assert Fil.read(disk, "a.txt") == {:ok, "abc"}
     end
+
+    test "refuse a move to another disk before the copy", %{disk: disk, archives: archives} do
+      moved = Fil.ref(archives, "moved.txt")
+
+      assert {:error, error} =
+               disk
+               |> Fil.ref("a.txt")
+               |> Fil.rename(moved)
+
+      assert error == %Fil.AccessDeniedError{op: :rename, path: "a.txt", disk: disk, reason: :read_only}
+      assert archive_calls() == []
+      refute Fil.exists?(moved)
+      assert Fil.read(disk, "a.txt") == {:ok, "abc"}
+    end
   end
 
   describe "URLs" do
@@ -691,7 +791,9 @@ defmodule Fil.Adapter.ZipTest do
 
       assert {:error, %Fil.UnsupportedError{reason: :no_callback}} = Fil.url(disk, "a.txt")
 
-      served = Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "secret")
+      served =
+        Fil.Plugin.URL.attach(disk, base_url: "http://localhost/storage", secret: "test-secret-of-at-least-32-bytes")
+
       url = Fil.signed_url!(served, "a.txt")
 
       assert {200, _headers, "abc"} = Fil.AdapterCase.plug_request(served, :get, url, [])

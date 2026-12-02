@@ -23,12 +23,19 @@ defmodule Fil.Disk do
               default: [],
               keys: [
                 expires_in: [
-                  type: {:in, 1..(7 * 24 * 60 * 60)},
+                  type: {:in, 1..Fil.Support.SigningTime.max_expires_in()},
                   doc: "How long the URL stays valid, in seconds. At most 7 days (`604800`), the cap of S3."
                 ],
                 disposition: [
                   type: {:in, [:inline, :attachment]},
                   doc: "The `content-disposition` of downloads."
+                ],
+                window: [
+                  type: :pos_integer,
+                  doc: """
+                  The window in seconds in which signed URLs are the same (see `Fil.signed_url/3`). A call with
+                  `:signed_at` replaces it.
+                  """
                 ]
               ],
               doc: """
@@ -44,7 +51,7 @@ defmodule Fil.Disk do
               default: [],
               keys: [
                 expires_in: [
-                  type: {:in, 1..(7 * 24 * 60 * 60)},
+                  type: {:in, 1..Fil.Support.SigningTime.max_expires_in()},
                   doc: "How long the upload URL stays valid, in seconds. At most 7 days (`604800`), the cap of S3."
                 ],
                 if_exists: [
@@ -230,12 +237,37 @@ defmodule Fil.Disk do
   def adapter(%__MODULE__{adapter: {module, _state}}), do: module
 
   @doc false
-  # Whether an upload from `Fil.signed_upload/3` can only store the size and content type it was signed with:
-  # `Fil.Plug` enforces them for `Fil.Plugin.URL`, and an adapter says so with `c:Fil.Adapter.binds_uploads?/1`.
-  @spec binds_uploads?(t()) :: boolean()
-  def binds_uploads?(%__MODULE__{adapter: {module, state}} = disk) do
-    Fil.Plugin.URL.secret(disk) != nil or
-      (Code.ensure_loaded?(module) and function_exported?(module, :binds_uploads?, 1) and module.binds_uploads?(state))
+  # With a secret, `Fil.Plugin.URL` signs the uploads itself and `Fil.Plug` checks them, whatever the storage could do.
+  @spec upload_binding(t()) :: :fil_plug | :storage | :none
+  def upload_binding(%__MODULE__{adapter: {module, state}} = disk) do
+    cond do
+      Fil.Plugin.URL.secret(disk) != nil ->
+        :fil_plug
+
+      Code.ensure_loaded?(module) and function_exported?(module, :binds_uploads?, 1) and module.binds_uploads?(state) ->
+        :storage
+
+      true ->
+        :none
+    end
+  end
+
+  @doc false
+  @spec read_only?(t()) :: boolean()
+  def read_only?(%__MODULE__{adapter: {module, state}} = disk) do
+    plugin_opts(disk, Fil.Plugin.ReadOnly) != nil or
+      (Code.ensure_loaded?(module) and function_exported?(module, :read_only?, 1) and module.read_only?(state))
+  end
+
+  @doc false
+  # `Fil.attach/4` takes any name, so a shipped plugin is found by its callback. Of several, the first wins: it's the
+  # outermost, the one that answers the operation.
+  @spec plugin_opts(t(), module()) :: keyword() | nil
+  def plugin_opts(%__MODULE__{plugins: plugins}, module) do
+    Enum.find_value(plugins, fn
+      {_name, {^module, :call}, opts} -> opts
+      _other -> nil
+    end)
   end
 
   @doc """

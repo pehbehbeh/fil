@@ -273,6 +273,26 @@ defmodule Fil.PluginsTest do
       assert_received {:in, :source, :rm}
     end
 
+    test "a move across disks whose delete fails leaves the copy", %{disk: disk, tmp_dir: tmp_dir} do
+      disk =
+        Fil.attach(disk, :deny, fn
+          %Op{name: :rm} = op, _next, _opts -> Op.put_result(op, {:error, %Fil.AccessDeniedError{reason: :eacces}})
+          op, next, _opts -> next.(op)
+        end)
+
+      other = Fil.disk(adapter: Local, root: Path.join(tmp_dir, "other"))
+      assert {:ok, _} = Fil.write(disk, "a.txt", "content")
+
+      assert {:error, error} =
+               disk
+               |> Fil.ref("a.txt")
+               |> Fil.rename(Fil.ref(other, "a.txt"))
+
+      assert error == %Fil.AccessDeniedError{op: :rename, path: "a.txt", disk: disk, reason: :eacces}
+      assert Fil.read(disk, "a.txt") == {:ok, "content"}
+      assert Fil.read(other, "a.txt") == {:ok, "content"}
+    end
+
     test "a plugin that changes the size of reads reports the same size from stat and ls", %{disk: disk} do
       doubled = Fil.PluginHelper.double_reads(disk, &(&1 * 2))
 
@@ -407,6 +427,35 @@ defmodule Fil.PluginsTest do
       assert_raise ArgumentError, "the content has more than 7 bytes, but the :size option is 7", fn ->
         Fil.write(replacing, "b.txt", File.stream!(path, 2), size: 7)
       end
+    end
+
+    test "a read plugin that transforms the content drops the content type the adapter found" do
+      Fil.Adapter.Memory.checkout()
+      source = Fil.disk(adapter: Fil.Adapter.Memory, root: "source")
+      copies = Fil.disk(adapter: Fil.Adapter.Memory, root: "copies")
+      assert {:ok, _} = Fil.write(source, "a.txt", "content", content_type: "text/plain")
+
+      upcasing =
+        Fil.attach(source, :upcase, fn op, next, _opts ->
+          op
+          |> next.()
+          |> Op.update_result(stream: &Stream.map(&1, fn chunk -> String.upcase(chunk) end))
+        end)
+
+      assert {:ok, copy} = Fil.cp(upcasing, "a.txt", Fil.ref(copies, "a.txt"))
+      assert Fil.read(copy) == {:ok, "CONTENT"}
+      assert {:ok, %Fil.Stat{content_type: nil}} = Fil.stat(copy)
+
+      # A scan keeps the bytes, so the content type stays.
+      scanning =
+        Fil.attach(source, :scan, fn op, next, _opts ->
+          op
+          |> next.()
+          |> Op.scan_result(nil, fn _chunk, acc -> acc end, fn _acc -> :ok end)
+        end)
+
+      assert {:ok, copy} = Fil.cp(scanning, "a.txt", Fil.ref(copies, "b.txt"))
+      assert {:ok, %Fil.Stat{content_type: "text/plain"}} = Fil.stat(copy)
     end
 
     test "a Fil error a read transform raises is the read's error", %{disk: disk, tmp_dir: tmp_dir} do

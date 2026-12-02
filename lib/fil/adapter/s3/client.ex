@@ -26,7 +26,10 @@ defmodule Fil.Adapter.S3.Client do
         raw: true
       )
 
-    ObjectStore.request(options)
+    # `error/1` compares the region S3 names with the disk's own, and gets only the response.
+    with {:ok, response} <- ObjectStore.request(options) do
+      {:ok, Req.Response.put_private(response, :fil_region, state.region)}
+    end
   end
 
   # Req signs every request with SigV4 when the disk has credentials. Without them, requests go out unsigned, which is
@@ -52,17 +55,23 @@ defmodule Fil.Adapter.S3.Client do
   def check_credentials(_state), do: :ok
 
   @doc """
-  Presigns `url` for `method`, signed at `now`.
+  Presigns `url` for `method`, signed at `opts[:signed_at]` and valid until `opts[:expires_at]`.
 
   `Req.Utils.aws_sigv4_url/1` is private Req API, and this is its only caller. Req isn't pinned for it: if a release
-  drops it, presigning crashes. It has no option for a
-  session token, but it signs any extra query parameters, so the token goes in that way, and so do the
-  `response-content-disposition` S3 answers the download with and the caller's `:query`. An upload's `:content_type`,
-  `:size` and `if_exists: :error` become signed headers (`upload_headers/1`), which the client has to send as they
-  are.
+  drops it, presigning crashes. It has no option for a session token, but it signs any extra query parameters, so the
+  token goes in that way, and so do the `response-content-disposition` S3 answers the download with and the caller's
+  `:query`. An upload's `:content_type`, `:size` and `if_exists: :error` become signed headers (`upload_headers/1`),
+  which the client has to send as they are.
   """
-  @spec presign(S3.t(), String.t(), :get | :put, keyword(), DateTime.t()) :: String.t()
-  def presign(state, url, method, opts, now \\ DateTime.utc_now()) do
+  @spec presign(S3.t(), String.t(), :get | :put, keyword()) :: String.t()
+  def presign(state, url, method, opts) do
+    signed_at = Keyword.fetch!(opts, :signed_at)
+
+    expires =
+      opts
+      |> Keyword.fetch!(:expires_at)
+      |> DateTime.diff(signed_at)
+
     query =
       Enum.reject(
         [
@@ -78,10 +87,10 @@ defmodule Fil.Adapter.S3.Client do
       secret_access_key: state.secret_access_key,
       region: state.region,
       service: :s3,
-      datetime: now,
+      datetime: signed_at,
       method: method,
       url: url,
-      expires: Keyword.get(opts, :expires_in, 900),
+      expires: expires,
       headers: upload_headers(opts),
       query: query
     ]
@@ -104,15 +113,6 @@ defmodule Fil.Adapter.S3.Client do
   @doc "The URL of `key` that clients get, at the public endpoint."
   @spec public_object_url(S3.t(), String.t()) :: String.t()
   def public_object_url(state, key), do: object_url(state, key, [], public_base_url(state))
-
-  @doc "The `content-type` header for `content_type:`."
-  @spec content_type_header(keyword()) :: [{String.t(), String.t()}]
-  def content_type_header(opts) do
-    case Keyword.get(opts, :content_type) do
-      nil -> []
-      content_type -> [{"content-type", content_type}]
-    end
-  end
 
   @doc "The URL of `key`, at `base_url` or the endpoint the disk sends its own requests to."
   @spec object_url(S3.t(), String.t(), [{term(), term()}], String.t() | nil) :: String.t()
@@ -170,11 +170,13 @@ defmodule Fil.Adapter.S3.Client do
   @codes %{
     "NoSuchKey" => Fil.NotFoundError,
     "NoSuchBucket" => Fil.ConfigurationError,
+    "InvalidBucketName" => Fil.ConfigurationError,
     "AccessDenied" => Fil.AccessDeniedError,
     "EntityTooLarge" => Fil.InvalidContentError,
     "KeyTooLongError" => Fil.InvalidPathError,
     "PreconditionFailed" => Fil.AlreadyExistsError,
     "ConditionalRequestConflict" => Fil.AlreadyExistsError,
+    "BucketAlreadyExists" => Fil.AlreadyExistsError,
     "BadDigest" => Fil.ChecksumMismatchError,
     "NoSuchUpload" => Fil.ConflictError,
     "SlowDown" => Fil.UnavailableError,
@@ -183,21 +185,38 @@ defmodule Fil.Adapter.S3.Client do
     "ServiceUnavailable" => Fil.UnavailableError
   }
 
+  @wrong_region_codes [nil, "AuthorizationHeaderMalformed", "IllegalLocationConstraintException"]
+
   @doc """
   The `Fil` error of an S3 response. The error code decides before the status, because S3-compatible servers don't all
   send the status AWS does.
   """
   @spec error(Req.Response.t()) :: Exception.t()
   def error(%{status: status} = response) do
-    region = bucket_region(response)
-    code = ObjectStore.error_code(response.body)
+    {code, body_region} = code_and_region(response.body)
+    region = bucket_region(response) || body_region
 
     cond do
-      status == 301 or (status == 400 and is_binary(region)) -> %Fil.ConfigurationError{reason: {:wrong_region, region}}
-      Map.has_key?(@codes, code) -> struct(Map.fetch!(@codes, code), reason: code)
-      true -> struct(status_error(status, code), reason: code || {:http_status, status})
+      wrong_region?(response, code, region) ->
+        %Fil.ConfigurationError{reason: {:wrong_region, region}}
+
+      Map.has_key?(@codes, code) ->
+        struct(Map.fetch!(@codes, code), reason: code)
+
+      true ->
+        struct(status_error(status, code), reason: code || {:http_status, status})
     end
   end
+
+  # The cases botocore follows to another region, and only to a region other than the disk's. A HEAD has no body, so
+  # its 400 has no code. With any other code, the code decides.
+  defp wrong_region?(response, code, region) do
+    region != Req.Response.get_private(response, :fil_region) and region_error?(response.status, code, region)
+  end
+
+  defp region_error?(301, _code, _region), do: true
+  defp region_error?(400, code, region) when is_binary(region), do: code in @wrong_region_codes
+  defp region_error?(_status, _code, _region), do: false
 
   # A 409 means an `if_exists: :error` write found a file only without another code: S3 sends 409 for other conflicts
   # too.
@@ -209,4 +228,12 @@ defmodule Fil.Adapter.S3.Client do
   defp status_error(_status, _code), do: Fil.UnknownError
 
   defp bucket_region(%{headers: headers}), do: ObjectStore.header(headers, "x-amz-bucket-region")
+
+  # botocore falls back on the `<Region>` of the error body when the header is missing.
+  defp code_and_region(body) do
+    case XML.parse(body) do
+      {:ok, element} -> {XML.text(element, "Code"), XML.text(element, "Region")}
+      {:error, :invalid_xml} -> {nil, nil}
+    end
+  end
 end

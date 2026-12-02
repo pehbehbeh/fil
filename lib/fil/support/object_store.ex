@@ -9,6 +9,8 @@ defmodule Fil.Support.ObjectStore do
   # container root, otherwise the root with a trailing slash. Paths are relative to the disk root, names to the bucket.
 
   alias Fil.Stat
+  alias Fil.Support.Content
+  alias Fil.Support.Timestamps
   alias Fil.Support.XML
 
   ## ------------------------------------------------------------------
@@ -61,27 +63,9 @@ defmodule Fil.Support.ObjectStore do
   def list_prefix(%{prefix: prefix}, "."), do: prefix
   def list_prefix(%{prefix: prefix}, path), do: prefix <> path <> "/"
 
-  @doc "The prefix of everything `Fil.rm_rf/2` of `path` removes, `under_prefix?/2` included."
-  @spec base_prefix(%{prefix: String.t()}, String.t()) :: String.t()
-  def base_prefix(%{prefix: prefix}, "."), do: prefix
-  def base_prefix(%{prefix: prefix}, path), do: prefix <> path
-
   @doc "The path of a name."
   @spec relative(%{prefix: String.t()}, String.t()) :: String.t()
   def relative(%{prefix: prefix}, name), do: String.replace_prefix(name, prefix, "")
-
-  @doc """
-  Whether a path is `prefix` or under it, so `reports` takes `reports/q3.txt` but not `reports.txt`.
-
-      iex> Fil.Support.ObjectStore.under_prefix?("reports/q3.txt", "reports")
-      true
-      iex> Fil.Support.ObjectStore.under_prefix?("reports.txt", "reports")
-      false
-
-  """
-  @spec under_prefix?(String.t(), String.t()) :: boolean()
-  def under_prefix?(_path, "."), do: true
-  def under_prefix?(path, prefix), do: path == prefix or String.starts_with?(path, prefix <> "/")
 
   ## ------------------------------------------------------------------
   ## Listings
@@ -135,22 +119,53 @@ defmodule Fil.Support.ObjectStore do
   end
 
   @doc """
-  `c:Fil.Adapter.rm_rf/3`: removes every object under `path` with `rm`, one at a time, directory markers included. The
-  directories of a hierarchical namespace stay, since removing one with files in it fails.
+  `c:Fil.Adapter.rm_rf/3`: removes the file `path` (if `stat`, the adapter's stat with `type: :regular`, finds one) and
+  every object under `path/` with `rm`, one at a time, directory markers included, and each page before it lists the
+  next. The directories of a hierarchical namespace stay, since removing one with files in it fails.
   """
-  @spec rm_rf(%{prefix: String.t()}, fetch(), String.t(), (String.t() -> :ok | {:error, term()})) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  def rm_rf(state, fetch, path, rm) do
-    prefix = base_prefix(state, path)
+  @spec rm_rf(
+          %{prefix: String.t()},
+          fetch(),
+          (String.t() -> {:ok, Stat.t()} | {:error, term()}),
+          String.t(),
+          (String.t() -> :ok | {:error, term()})
+        ) :: {:ok, non_neg_integer()} | {:error, term()}
+  def rm_rf(state, fetch, stat, path, rm) do
+    with {:ok, count} <- rm_file(stat, path, rm) do
+      rm_pages(state, fetch, path, rm, nil, count)
+    end
+  end
+
+  # `rm` is idempotent and can't say whether it removed anything, so the count needs the stat. A directory of a
+  # hierarchical namespace has a stat too, and stays.
+  defp rm_file(_stat, ".", _rm), do: {:ok, 0}
+
+  defp rm_file(stat, path, rm) do
+    case stat.(path) do
+      {:ok, %Stat{type: :regular}} -> delete_each([path], rm)
+      {:ok, %Stat{}} -> {:ok, 0}
+      {:error, %Fil.NotFoundError{}} -> {:ok, 0}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp rm_pages(state, fetch, path, rm, token, count) do
+    prefix = list_prefix(state, path)
 
     # The marker of the disk root itself stays, as the root does.
-    with {:ok, objects, _prefixes} <- list_all(fetch, prefix, nil) do
-      objects
-      |> Enum.reject(fn {name, stat} -> marker?(name, prefix) or folder?(name, stat) end)
-      |> Enum.map(&relative(state, elem(&1, 0)))
-      |> Enum.filter(&under_prefix?(&1, path))
-      |> delete_each(rm)
+    with {:ok, objects, _prefixes, next} <- fetch.(prefix, nil, token, nil),
+         {:ok, removed} <- delete_page(state, objects, path, prefix, rm) do
+      if next in [nil, ""],
+        do: {:ok, count + removed},
+        else: rm_pages(state, fetch, path, rm, next, count + removed)
     end
+  end
+
+  defp delete_page(state, objects, path, prefix, rm) do
+    objects
+    |> Enum.reject(fn {name, stat} -> folder?(name, stat) or (path == "." and marker?(name, prefix)) end)
+    |> Enum.map(&relative(state, elem(&1, 0)))
+    |> delete_each(rm)
   end
 
   defp directory, do: {:ok, %Stat{type: :directory}}
@@ -158,34 +173,45 @@ defmodule Fil.Support.ObjectStore do
   # A directory of a hierarchical namespace: listed as a directory, with a name that doesn't end in `/`.
   defp folder?(name, stat), do: stat.type == :directory and not String.ends_with?(name, "/")
 
+  # Collects the pages in reverse and joins them once at the end. Appending each page would copy everything collected so
+  # far, and the listing would take time with the square of its size.
   defp list_all(fetch, prefix, delimiter, token \\ nil, objects \\ [], prefixes \\ []) do
     with {:ok, page_objects, page_prefixes, next} <- fetch.(prefix, delimiter, token, nil) do
-      objects = objects ++ page_objects
-      prefixes = prefixes ++ page_prefixes
+      objects = [page_objects | objects]
+      prefixes = [page_prefixes | prefixes]
 
       if next in [nil, ""],
-        do: {:ok, objects, prefixes},
+        do: {:ok, join_pages(objects), join_pages(prefixes)},
         else: list_all(fetch, prefix, delimiter, next, objects, prefixes)
     end
   end
 
-  # A directory marker is an empty object named like the listed directory, with or without the slash. Only listings
-  # pass a prefix with a trailing slash. `rm_rf/4` doesn't, and there an object named like the prefix is a file.
+  defp join_pages(reversed_pages) do
+    reversed_pages
+    |> Enum.reverse()
+    |> Enum.concat()
+  end
+
+  # A directory marker is an empty object named like the listed directory, with or without the slash. Without a slash at
+  # the end of `prefix`, an object named like it is a file.
   defp marker?(name, prefix) do
     String.ends_with?(prefix, "/") and name in [prefix, String.trim_trailing(prefix, "/")]
   end
 
+  # Only the one `/` of a prefix goes, so the prefix `dir//` stays `dir/`, which `Fil.Op` leaves out, instead of
+  # becoming the directory `dir` itself.
   defp listed_path(state, name) do
     state
     |> relative(name)
-    |> String.trim_trailing("/")
+    |> String.replace_suffix("/", "")
   end
 
   # The entries of a listing with the directories it implies. With the delimiter `"/"`, the storage lists the
-  # directories itself, and an entry listed both as an object and as a prefix (a directory of a hierarchical namespace)
-  # is kept once. Without one, it lists only objects, so a subtree's directories are the parents of the paths. Entries
-  # listed as directories are directory markers.
-  defp subtree(listed, _prefix, "/"), do: Enum.uniq_by(listed, &elem(&1, 0))
+  # directories itself, and an entry listed both as an object and as a prefix with the same type (a directory of a
+  # hierarchical namespace) is kept once. A file `x` next to the prefix `x/` stays twice, once per type. Without a
+  # delimiter, the storage lists only objects, so a subtree's directories are the parents of the paths. Entries listed
+  # as directories are directory markers.
+  defp subtree(listed, _prefix, "/"), do: Enum.uniq_by(listed, fn {path, stat} -> {path, stat.type} end)
 
   defp subtree(listed, prefix, nil) do
     {markers, files} = Enum.split_with(listed, fn {_path, stat} -> stat.type == :directory end)
@@ -212,12 +238,84 @@ defmodule Fil.Support.ObjectStore do
   end
 
   ## ------------------------------------------------------------------
-  ## Requests and responses
+  ## Writes
   ## ------------------------------------------------------------------
 
   @doc """
+  How `c:Fil.Adapter.write/4` sends `content`: content in memory up to `max_put` bytes is one request (`:put`), and so
+  is a stream of known size up to `max_put` without a checksum, sent as it's read (`:put_stream`). Anything else is
+  uploaded in parts, with content in memory as one binary. A size over `max_object` (`nil` for no limit) is refused
+  before the stream is read.
+  """
+  @spec route(iodata() | Enumerable.t(), keyword(), pos_integer(), pos_integer() | nil) ::
+          :put | :put_stream | {:parts, Enumerable.t(), non_neg_integer() | nil} | :too_large
+  def route(content, opts, max_put, max_object) do
+    if Content.iodata?(content) do
+      content
+      |> IO.iodata_length()
+      |> route_iodata(content, max_put, max_object)
+    else
+      route_stream(content, opts[:size], opts[:checksum], max_put, max_object)
+    end
+  end
+
+  defp route_iodata(size, _content, _max_put, max_object) when is_integer(max_object) and size > max_object,
+    do: :too_large
+
+  defp route_iodata(size, content, max_put, _max_object) when size > max_put,
+    do: {:parts, [IO.iodata_to_binary(content)], size}
+
+  defp route_iodata(_size, _content, _max_put, _max_object), do: :put
+
+  defp route_stream(_stream, size, _checksum, _max_put, max_object)
+       when is_integer(size) and is_integer(max_object) and size > max_object, do: :too_large
+
+  defp route_stream(_stream, size, nil, max_put, _max_object) when is_integer(size) and size <= max_put, do: :put_stream
+  defp route_stream(stream, size, _checksum, _max_put, _max_object), do: {:parts, stream, size}
+
+  @doc "The header `name` for `content_type:`."
+  @spec content_type_header(String.t(), keyword()) :: [{String.t(), String.t()}]
+  def content_type_header(name, opts) do
+    case Keyword.get(opts, :content_type) do
+      nil -> []
+      content_type -> [{name, content_type}]
+    end
+  end
+
+  ## ------------------------------------------------------------------
+  ## Requests and responses
+  ## ------------------------------------------------------------------
+
+  @doc "The header `name` for a `Fil.Support.ByteRange` range."
+  @spec range_header(String.t(), {non_neg_integer(), non_neg_integer() | nil}) :: {String.t(), String.t()}
+  def range_header(name, {offset, nil}), do: {name, "bytes=#{offset}-"}
+  def range_header(name, {offset, length}), do: {name, "bytes=#{offset}-#{offset + length - 1}"}
+
+  @doc "The stat of a file from the headers of a HEAD or a GET, with the `checksum` the adapter found in them."
+  @spec file_stat(%{optional(String.t()) => [String.t()]}, {atom(), String.t()} | nil) :: Stat.t()
+  def file_stat(headers, checksum) do
+    %Stat{
+      size:
+        headers
+        |> header("content-length")
+        |> integer(),
+      type: :regular,
+      mtime:
+        headers
+        |> header("last-modified")
+        |> Timestamps.parse_http_date(),
+      etag:
+        headers
+        |> header("etag")
+        |> unquote_etag(),
+      content_type: header(headers, "content-type"),
+      checksum: checksum
+    }
+  end
+
+  @doc """
   Sends a request with Req. Every status, 5xx included, comes back as a response, which the adapter maps. Only a failed
-  connection is an error here.
+  connection or a pool with no free connection (`reason: :pool_timeout`) is an error here.
   """
   @spec request(keyword()) :: {:ok, Req.Response.t()} | {:error, Fil.UnavailableError.t()}
   def request(options) do
@@ -226,6 +324,16 @@ defmodule Fil.Support.ObjectStore do
       {:error, %Req.TransportError{reason: reason}} -> {:error, %Fil.UnavailableError{reason: reason}}
       {:error, exception} -> {:error, %Fil.UnavailableError{reason: exception}}
     end
+  rescue
+    # `Finch.HTTP1.Pool` raises a plain `RuntimeError` when `:pool_timeout` passes, so the message is all that tells it
+    # apart from the exceptions that should still raise, such as bad `:req_options`. If Finch rewords it, the pool
+    # timeout raises again, and the adapters' pool timeout tests fail.
+    error in RuntimeError ->
+      if String.starts_with?(error.message, "Finch was unable to provide a connection") do
+        {:error, %Fil.UnavailableError{reason: :pool_timeout}}
+      else
+        reraise(error, __STACKTRACE__)
+      end
   end
 
   @doc """

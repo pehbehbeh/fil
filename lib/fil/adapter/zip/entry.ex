@@ -19,7 +19,7 @@ defmodule Fil.Adapter.Zip.Entry do
   import Bitwise
 
   @enforce_keys [:path, :type]
-  defstruct [:path, :type, :flags, :method, :crc, :compressed_size, :size, :offset, :mtime, :local_guess]
+  defstruct [:path, :type, :flags, :method, :crc, :compressed_size, :size, :offset, :mtime, :local_guess, :next_offset]
 
   @type t :: %__MODULE__{
           path: String.t(),
@@ -31,13 +31,17 @@ defmodule Fil.Adapter.Zip.Entry do
           size: non_neg_integer(),
           offset: non_neg_integer(),
           mtime: DateTime.t() | nil,
-          local_guess: non_neg_integer()
+          local_guess: non_neg_integer(),
+          next_offset: non_neg_integer()
         }
 
   @local_header_size 30
   @stored 0
   @deflated 8
   @encrypted_flag 0x0001
+
+  @doc "Whether the general purpose flags of an entry mark it encrypted."
+  defguard encrypted?(flags) when (flags &&& @encrypted_flag) != 0
 
   @doc """
   The content of the entry, or the part `range` asks for. A stored entry's part is read on its own. A compressed entry's
@@ -102,7 +106,7 @@ defmodule Fil.Adapter.Zip.Entry do
   is checked against its CRC-32 after the last chunk.
   """
   @spec stream(Fil.Ref.t(), t(), ByteRange.t() | nil) ::
-          {:ok, Enumerable.t(), non_neg_integer()} | {:error, Fil.error()}
+          {:ok, Enumerable.t(), Fil.Stat.t()} | {:error, Fil.error()}
   def stream(archive, entry, range) do
     range = part(range, entry)
     {_start, count} = ByteRange.clamp(range || {0, nil}, entry.size)
@@ -110,7 +114,7 @@ defmodule Fil.Adapter.Zip.Entry do
     with :ok <- check_readable(entry),
          {:ok, content_start, _none} <- locate(archive, entry, 0, 0) do
       content = if count > 0, do: content_stream(archive, entry, content_start, range), else: []
-      {:ok, content, count}
+      {:ok, content, %Fil.Stat{size: count}}
     end
   end
 
@@ -142,7 +146,7 @@ defmodule Fil.Adapter.Zip.Entry do
   # The entry's bytes as the archive holds them, compressed or not.
   defp stored_content(archive, entry, content_start), do: Archive.stream(archive, content_start, entry.compressed_size)
 
-  defp check_readable(%__MODULE__{flags: flags}) when (flags &&& @encrypted_flag) != 0,
+  defp check_readable(%__MODULE__{flags: flags}) when encrypted?(flags),
     do: {:error, %Fil.UnsupportedError{reason: :encrypted}}
 
   defp check_readable(%__MODULE__{method: method}) when method in [@stored, @deflated], do: :ok
@@ -184,10 +188,18 @@ defmodule Fil.Adapter.Zip.Entry do
     guess = @local_header_size + entry.local_guess
 
     with {:ok, bytes} <- Archive.read(archive, entry.offset, guess + skip + count),
-         {:ok, fields} <- local_fields(bytes) do
-      header = @local_header_size + fields
+         {:ok, fields} <- local_fields(bytes),
+         header = @local_header_size + fields,
+         :ok <- check_before_next(entry, header) do
       content_after(archive, bytes, {entry.offset, header}, skip, count)
     end
+  end
+
+  # `:next_offset` is where the next local header or the central directory starts (see `CentralDirectory`).
+  defp check_before_next(entry, header) do
+    if entry.offset + header + entry.compressed_size <= entry.next_offset,
+      do: :ok,
+      else: {:error, bad_entry(:local_header)}
   end
 
   # The content from the bytes read with the header, or read again when the local fields were longer than the guess.

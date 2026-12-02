@@ -12,6 +12,11 @@ defmodule Fil.Adapter.S3.MultipartUpload do
   alias Fil.Support.Parts
   alias Fil.Support.XML
 
+  @copy_part_size 512 * 1_048_576
+
+  # What a CopyObject keeps of the source, besides the `x-amz-meta-*` headers.
+  @kept_headers ["content-type", "cache-control", "content-disposition", "content-encoding"]
+
   @doc """
   Writes `content` to `key` in parts of `:part_size`, or larger ones for a known `size` that would need more than
   10,000. Content that ends within the first part comes back as `{:single, content}`, for the adapter to send as one
@@ -39,26 +44,48 @@ defmodule Fil.Adapter.S3.MultipartUpload do
 
     part_size = Parts.size(size, state.part_size, state.max_parts)
 
-    try do
+    guarded(guard, fn ->
       content
       |> Parts.reduce(part_size, upload, &next_part(state, &1, &2, opts))
       |> finish_upload(state, opts)
-    else
-      :ok ->
-        UploadGuard.stop(guard, :done)
+    end)
+  end
 
-      {:single, content} ->
-        UploadGuard.stop(guard, :done)
-        {:single, content}
+  @doc """
+  Copies the object `head` describes, at `source` (its `x-amz-copy-source`), to `key` with UploadPartCopy requests of
+  byte ranges, for an object over the 5 GiB of a CopyObject. Each part is guarded by the source's ETag, so a source
+  that changes during the copy fails it with `Fil.ConflictError`. The upload keeps the content type, the metadata and
+  the content headers from `head`, as a CopyObject would. The guard aborts the upload as it does for `upload/5`.
+  """
+  @spec copy(Fil.Adapter.S3.t(), String.t(), String.t(), Req.Response.t(), keyword()) :: :ok | {:error, Exception.t()}
+  def copy(state, source, key, head, opts) do
+    guard = UploadGuard.start(state, key)
+    size = ObjectStore.content_length(head)
+    # Copied parts use no memory, so they're large, and they stay equal in size for storages that need that.
+    part_size = Parts.size(size, @copy_part_size, state.max_parts)
 
-      {:error, error} ->
-        UploadGuard.stop(guard, :abort)
-        {:error, error}
-    catch
-      kind, reason ->
-        UploadGuard.stop(guard, :abort)
-        :erlang.raise(kind, reason, __STACKTRACE__)
-    end
+    etag = ObjectStore.header(head.headers, "etag")
+    source_headers = [{"x-amz-copy-source", source}, {"x-amz-copy-source-if-match", etag}]
+
+    upload = %{key: key, guard: guard, id: nil, number: 0, parts: [], algorithm: nil, whole: nil}
+    create_headers = [{"content-length", "0"} | kept_headers(head.headers)]
+
+    guarded(guard, fn ->
+      with {:ok, id} <- UploadGuard.create(guard, create_headers),
+           {:ok, upload} <- copy_parts(state, %{upload | id: id}, source_headers, size, part_size) do
+        complete_upload(state, upload, opts)
+      end
+    end)
+  end
+
+  defp guarded(guard, fun) do
+    result = fun.()
+    UploadGuard.stop(guard, if(match?({:error, _error}, result), do: :abort, else: :done))
+    result
+  catch
+    kind, reason ->
+      UploadGuard.stop(guard, :abort)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   defp next_part(state, part, upload, opts) do
@@ -98,7 +125,9 @@ defmodule Fil.Adapter.S3.MultipartUpload do
   # CRC32 can cover the whole object (`FULL_OBJECT`). SHA-1 and SHA-256 can't, so S3 stores a checksum of the parts'
   # checksums (`COMPOSITE`, the default), which ends in `-` and the number of parts.
   defp create_upload(%{id: nil, guard: guard} = upload, opts) do
-    headers = [{"content-length", "0"} | Client.content_type_header(opts)] ++ algorithm_headers(upload.algorithm)
+    headers =
+      [{"content-length", "0"} | ObjectStore.content_type_header("content-type", opts)] ++
+        algorithm_headers(upload.algorithm)
 
     with {:ok, id} <- UploadGuard.create(guard, headers), do: {:ok, %{upload | id: id}}
   end
@@ -114,19 +143,85 @@ defmodule Fil.Adapter.S3.MultipartUpload do
     ObjectStore.retry_unavailable(
       fn ->
         case Client.request(state, :put, upload.key, params: params, headers: headers, body: part) do
-          {:ok, %{status: 200} = response} -> etag(response.headers)
-          {:ok, response} -> {:error, Client.error(response)}
-          {:error, reason} -> {:error, reason}
+          {:ok, %{status: 200} = response} ->
+            response.headers
+            |> ObjectStore.header("etag")
+            |> etag()
+
+          {:ok, response} ->
+            {:error, Client.error(response)}
+
+          {:error, reason} ->
+            {:error, reason}
         end
       end,
       state.retry_delay
     )
   end
 
-  defp etag(headers) do
-    case ObjectStore.header(headers, "etag") do
-      nil -> {:error, %Fil.UnknownError{reason: :missing_etag}}
-      etag -> {:ok, etag}
+  defp etag(etag) when etag in [nil, ""], do: {:error, %Fil.UnknownError{reason: :missing_etag}}
+  defp etag(etag), do: {:ok, etag}
+
+  defp kept_headers(headers) do
+    for {name, [value | _rest]} <- headers,
+        name in @kept_headers or String.starts_with?(name, "x-amz-meta-"),
+        do: {name, value}
+  end
+
+  defp copy_parts(state, upload, source_headers, size, part_size) do
+    0
+    |> Range.new(size - 1, part_size)
+    |> Enum.reduce_while({:ok, upload}, fn offset, {:ok, upload} ->
+      range = ObjectStore.range_header("x-amz-copy-source-range", {offset, min(part_size, size - offset)})
+
+      case copy_part(state, upload, [range | source_headers]) do
+        {:ok, upload} -> {:cont, {:ok, upload}}
+        {:error, error} -> {:halt, {:error, error}}
+      end
+    end)
+  end
+
+  # Like a part that's sent, a copied part is invisible until the upload completes, so it's copied once more after a
+  # `Fil.UnavailableError`.
+  defp copy_part(state, upload, headers) do
+    number = upload.number + 1
+    params = [{"partNumber", number}, {"uploadId", upload.id}]
+
+    result =
+      ObjectStore.retry_unavailable(fn -> send_copy_part(state, upload.key, params, headers) end, state.retry_delay)
+
+    case result do
+      {:ok, etag} -> {:ok, %{upload | number: number, parts: [{number, etag, nil} | upload.parts]}}
+      {:error, error} -> {:error, source_changed(error)}
+    end
+  end
+
+  # The ETag is in the body, which may be an `<Error>` despite the `200`.
+  defp send_copy_part(state, key, params, headers) do
+    case Client.request(state, :put, key, params: params, headers: headers) do
+      {:ok, %{status: 200} = response} -> copied_etag(response)
+      {:ok, response} -> {:error, Client.error(response)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The source no longer has the ETag it had when the copy began.
+  defp source_changed(%Fil.AlreadyExistsError{reason: reason})
+       when reason in ["PreconditionFailed", {:http_status, 412}], do: %Fil.ConflictError{reason: :source_changed}
+
+  defp source_changed(error), do: error
+
+  defp copied_etag(response) do
+    with {:ok, result} <- ObjectStore.parse_xml(response.body) do
+      case result do
+        {"Error", _attributes, _children} ->
+          {:error, Client.error(response)}
+
+        result ->
+          result
+          |> XML.text("ETag")
+          |> etag()
+      end
     end
   end
 

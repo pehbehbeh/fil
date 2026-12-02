@@ -63,6 +63,16 @@ defmodule Fil.Adapter.AzureBlob do
               [Uploads in blocks](#module-uploads-in-blocks).
               """
             ],
+            stream_idle_timeout: [
+              type: {:or, [:pos_integer, {:in, [:infinity]}]},
+              default: 60_000,
+              doc: """
+              How long in milliseconds a download from `Fil.stream/3` waits for the reader to ask for the next chunk,
+              or `:infinity`. A reader that waits longer, such as a slow client behind `Fil.Plug`, ends the download,
+              which frees its connection, and its next read raises `Fil.UnavailableError` with `reason: :idle_timeout`.
+              The deadline is between two chunks, so a download that keeps being read is never cut off.
+              """
+            ],
             req_options: [
               type: :keyword_list,
               default: [],
@@ -119,8 +129,12 @@ defmodule Fil.Adapter.AzureBlob do
 
     * Uses Get Blob Properties first, then Get Blob each time the stream is read.
     * The download runs in a process of its own and goes only as fast as the stream is read.
+    * A reader that doesn't ask for the next chunk within `:stream_idle_timeout` ends the download, and its next read
+      raises `Fil.UnavailableError` with `reason: :idle_timeout`.
     * `offset:` and `length:` are clamped to the size from Get Blob Properties. An empty range downloads nothing.
     * `verify_checksum: true` computes the checksum while streaming.
+    * The content type a copy across disks keeps is the one from Get Blob Properties, so a blob written without
+      `content_type:` is copied as `application/octet-stream`.
 
   ### `Fil.write/4`
 
@@ -140,7 +154,9 @@ defmodule Fil.Adapter.AzureBlob do
 
     * Uses Get Blob Properties. If there's no blob, it checks for blobs with the path as their prefix (List Blobs with
       `maxresults=2`), so `Fil.dir?/1` works.
-    * `type: :regular` sends only Get Blob Properties, and `type: :directory` (`Fil.dir?/1`) only the prefix check.
+    * `type: :regular` sends only Get Blob Properties, and `type: :directory` (`Fil.dir?/1`) the prefix check first,
+      then Get Blob Properties if the prefix is empty, for an empty directory of a
+      [hierarchical namespace](#module-hierarchical-namespace).
     * `:etag` and `:content_type` are the ones Azure returns. A blob written without `content_type:` has
       `application/octet-stream`.
     * `checksum:` returns the checksum `Fil` stored if the write used the same algorithm, and `nil` otherwise.
@@ -148,6 +164,10 @@ defmodule Fil.Adapter.AzureBlob do
   ### `Fil.ls/3`
 
     * Uses List Blobs, with `delimiter=/` unless recursive, and fetches every page.
+    * Decodes the names Azure percent-encodes because XML can't hold them (`<Name Encoded="true">`).
+    * A name that's a file and a directory at once (the blobs `x` and `x/y`, written by another tool) is listed twice,
+      once per type. A directory of a hierarchical namespace, which Azure lists as a blob and as a prefix, is listed
+      once.
 
   ### `Fil.cp/4`
 
@@ -165,7 +185,8 @@ defmodule Fil.Adapter.AzureBlob do
 
   ### `Fil.rm_rf/3`
 
-    * Uses List Blobs, then one Delete Blob per blob.
+    * Uses Get Blob Properties, to find a blob named `path`, then List Blobs under `path/` and one Delete Blob per blob,
+      page by page.
 
   ### `Fil.url/3`
 
@@ -212,7 +233,10 @@ defmodule Fil.Adapter.AzureBlob do
   rounded up to a whole MiB.
 
   Blocks that are never committed, because the write failed or was killed, have nothing to abort: Azure deletes them
-  after 7 days. Each upload gives its blocks IDs of its own, so two uploads to the same path don't mix.
+  after 7 days. Each upload gives its blocks IDs of its own, so two uploads to the same path don't mix. A write to the
+  same path that finishes first can discard the blocks of an upload that hasn't committed yet (a Put Blob always does),
+  and its commit then fails with `InvalidBlockList`, a `Fil.ConflictError`. Azure sends that code for any block list it
+  can't commit, but Fil lists only the blocks it has just sent, so a write that raced it is the usual cause.
 
   ### Checksums
 
@@ -227,7 +251,37 @@ defmodule Fil.Adapter.AzureBlob do
   Storage accounts with a hierarchical namespace (Data Lake Storage Gen2) have directories of their own, and the Blob
   API works on them. Such a directory is listed as a directory, and a file written to `a/b.txt` creates `a` too. Unlike
   on a flat account, the directories stay after the files in them are removed, `Fil.rm/3` of a directory with files
-  in it fails, and `Fil.rm_rf/3` removes the files and leaves the directories.
+  in it fails, and `Fil.rm_rf/3` removes the files and leaves the directories. So an empty directory counts for
+  `Fil.dir?/1` there, where on a flat account a directory needs a blob under it.
+
+  ### Files a browser runs
+
+  Azure sends a file with the content type it was stored with and without a `content-disposition` (unless the file was
+  uploaded outside `Fil` with one), so the browser shows it inline. An HTML, SVG, XML or JavaScript file opened from
+  `Fil.url/3` or `Fil.signed_url/3` then runs its scripts, without the attachment or the sandbox that `Fil.Plug` gives
+  these types (see [Security](Fil.Plug.html#module-security)). An upload through `Fil.Plug` without `content_type:`, or
+  through `Fil.signed_upload/3` (a SAS can't bind the type), stores the type the client sends. `Fil.LiveView` stores the
+  type of the path's extension, and checks no extension with a wildcard-only `accept:`. So unless uploads are
+  restricted, any file can end up stored as one of these types.
+
+  The scripts run on the origin of the storage account, not on your application's, unless `:public_endpoint` (or a
+  custom domain in front of the storage) puts it on your application's domain. On a subdomain of it, they also get the
+  cookies the domain shares. A disposition covers only the URL it's signed into, and `Fil.url/3` takes none. For files
+  you don't trust:
+
+    * sign their URLs with `disposition: :attachment` (`rscd`), or give every signed URL of the disk that default with
+      `signed_url: [disposition: :attachment]` in `Fil.disk/1`, which turns images and PDFs into downloads too
+    * allow only types and extensions that browsers don't run, with `:content_types` and `:extensions` of
+      `Fil.Plugin.Validation` (see [Upload URLs](Fil.Plugin.Validation.html#module-upload-urls) for direct uploads)
+    * give `:public_endpoint` a domain of its own, not your application's or a subdomain of it
+
+  ### Creating the container
+
+  A fresh Azurite has no containers, and every request to a missing one fails with `Fil.ConfigurationError`
+  (`reason: "ContainerNotFound"`). `create_container/2` creates the disk's container with Create Container, for a seed
+  or a test setup. It isn't a `Fil` operation, so plugins don't see it and it emits no telemetry, and its errors carry
+  only `:reason`. A disk with a SAS token needs an account SAS that may create containers, or gets Azure's refusal back.
+  In production, containers usually come from infrastructure tools such as Terraform or Bicep.
 
   ## Errors
 
@@ -242,6 +296,7 @@ defmodule Fil.Adapter.AzureBlob do
   | `AuthorizationPermissionMismatch`, `InsufficientAccountPermissions` | `Fil.AccessDeniedError` |
   | `BlobAlreadyExists`, `ConditionNotMet`, `412` | `Fil.AlreadyExistsError` |
   | `LeaseIdMissing`, `LeaseIdMismatchWithBlobOperation`, `LeaseIdMismatchWithLeaseOperation` | `Fil.ConflictError` |
+  | `InvalidBlockList` | `Fil.ConflictError` |
   | `RequestBodyTooLarge`, `InvalidBlobOrBlock` | `Fil.InvalidContentError` |
   | a stream without a size that needs more than 50,000 blocks | `Fil.InvalidContentError`, `reason: :too_many_parts` |
   | `Md5Mismatch`, `Crc64Mismatch` | `Fil.ChecksumMismatchError` |
@@ -249,8 +304,11 @@ defmodule Fil.Adapter.AzureBlob do
   | `AccountLimitExceeded`, `ContainerQuotaExceeded` | `Fil.StorageFullError` |
   | a signed URL or upload without `:account_key` | `Fil.UnsupportedError`, `reason: :missing_credentials` |
   | a signed URL or upload with `query:` | `Fil.UnsupportedError`, `reason: :unsigned_query` |
-  | `ServerBusy`, `OperationTimedOut`, `InternalError`, `429`, `5xx` | `Fil.UnavailableError` |
+  | `ServerBusy`, `OperationTimedOut`, `InternalError`, `ContainerBeingDeleted` | `Fil.UnavailableError` |
+  | `429`, `5xx` | `Fil.UnavailableError` |
   | timeouts, failed connections, an unreadable listing | `Fil.UnavailableError` |
+  | no free connection in the pool within Req's `:pool_timeout` | `Fil.UnavailableError`, `reason: :pool_timeout` |
+  | a stream from `Fil.stream/3` not read for `:stream_idle_timeout` | `Fil.UnavailableError`, `reason: :idle_timeout` |
   | a copy that Azure reports as failed or aborted | `Fil.UnknownError`, `reason: {:copy_status, status}` |
   | a copy still pending after a minute | `Fil.UnavailableError`, `reason: :copy_pending` |
   | anything else | `Fil.UnknownError` |
@@ -263,7 +321,6 @@ defmodule Fil.Adapter.AzureBlob do
   alias Fil.Stat
   alias Fil.Support.ByteRange
   alias Fil.Support.Checksum
-  alias Fil.Support.Content
   alias Fil.Support.Download
   alias Fil.Support.ObjectStore
   alias Fil.Support.Timestamps
@@ -288,6 +345,7 @@ defmodule Fil.Adapter.AzureBlob do
     :account_key,
     :sas_token,
     :block_size,
+    :stream_idle_timeout,
     :req_options,
     max_blocks: @max_blocks,
     retry_delay: @retry_delay,
@@ -296,6 +354,75 @@ defmodule Fil.Adapter.AzureBlob do
   ]
 
   @type t :: %__MODULE__{}
+
+  @create_container_schema NimbleOptions.new!(
+                             public_access: [
+                               type: {:in, [:blob, :container]},
+                               doc: """
+                               Lets anyone read the container without a signature, sent as `x-ms-blob-public-access`:
+                               `:blob` allows reading blobs, `:container` listing them too. Without it, the container is
+                               private.
+                               """
+                             ]
+                           )
+
+  @doc """
+  Creates the container of `disk`, with its endpoint, credentials and `:req_options`.
+
+  Returns `{:ok, disk}`, also when the container already exists, so a seed or a test setup can run again. The options
+  apply only to a new container: an existing one is left as it is. See
+  [Creating the container](#module-creating-the-container).
+
+      disk =
+        Fil.disk(
+          adapter: Fil.Adapter.AzureBlob,
+          account: "devstoreaccount1",
+          container: "uploads",
+          endpoint: "http://127.0.0.1:10000/devstoreaccount1",
+          account_key: System.fetch_env!("AZURITE_ACCOUNT_KEY")
+        )
+
+      {:ok, disk} = Fil.Adapter.AzureBlob.create_container(disk, public_access: :blob)
+
+  ## Options
+
+  #{NimbleOptions.docs(@create_container_schema)}
+  """
+  @spec create_container(Fil.Disk.t(), keyword()) :: {:ok, Fil.Disk.t()} | {:error, Fil.error()}
+  def create_container(disk, opts \\ []) do
+    state = state!(disk)
+    opts = NimbleOptions.validate!(opts, @create_container_schema)
+    headers = [{"content-length", "0"} | public_access_header(opts[:public_access])]
+
+    case Client.request(state, :put, "", params: [{"restype", "container"}], headers: headers) do
+      {:ok, %{status: 201}} -> {:ok, disk}
+      {:ok, response} -> existing(disk, Client.error(response))
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Like `create_container/2`, but returns the disk and raises the error, so it can be piped:
+
+      disk = Fil.disk(...) |> Fil.Adapter.AzureBlob.create_container!()
+
+  """
+  @spec create_container!(Fil.Disk.t(), keyword()) :: Fil.Disk.t()
+  def create_container!(disk, opts \\ []) do
+    case create_container(disk, opts) do
+      {:ok, disk} -> disk
+      {:error, error} -> raise error
+    end
+  end
+
+  defp state!(%Fil.Disk{adapter: {__MODULE__, state}}), do: state
+  defp state!(disk), do: raise(ArgumentError, "expected a disk with #{inspect(__MODULE__)}, got: #{inspect(disk)}")
+
+  defp public_access_header(nil), do: []
+  defp public_access_header(level), do: [{"x-ms-blob-public-access", Atom.to_string(level)}]
+
+  defp existing(disk, %{reason: "ContainerAlreadyExists"}), do: {:ok, disk}
+  defp existing(_disk, error), do: {:error, error}
 
   @impl Fil.Adapter
   def init(opts) do
@@ -320,6 +447,7 @@ defmodule Fil.Adapter.AzureBlob do
       account_key: parsed[:account_key],
       sas_token: parse_sas_token(opts[:sas_token]),
       block_size: opts[:block_size],
+      stream_idle_timeout: opts[:stream_idle_timeout],
       req_options: opts[:req_options]
     }
   end
@@ -327,6 +455,9 @@ defmodule Fil.Adapter.AzureBlob do
   # Credentials, `:public_endpoint` and the rest only change how the storage is reached.
   @impl Fil.Adapter
   def address(state), do: {state.endpoint, state.container, state.prefix}
+
+  @impl Fil.Adapter
+  def location(state, path), do: {state.endpoint, state.container, ObjectStore.key(state, path)}
 
   @impl Fil.Adapter
   def read(state, path, opts) do
@@ -359,7 +490,9 @@ defmodule Fil.Adapter.AzureBlob do
   # Azure answers a range that starts at or after the end, and any range of an empty blob, with `416 InvalidRange`: the
   # range is empty then.
   defp read_range(state, path, range) do
-    with {:ok, response} <- Client.request(state, :get, ObjectStore.key(state, path), headers: [range_header(range)]),
+    headers = [ObjectStore.range_header("x-ms-range", range)]
+
+    with {:ok, response} <- Client.request(state, :get, ObjectStore.key(state, path), headers: headers),
          :ok <- check_file(response) do
       case response.status do
         206 -> {:ok, response.body}
@@ -381,21 +514,18 @@ defmodule Fil.Adapter.AzureBlob do
 
   defp mismatch, do: {:error, %Fil.ChecksumMismatchError{reason: :checksum_mismatch}}
 
-  defp range_header({offset, nil}), do: {"x-ms-range", "bytes=#{offset}-"}
-  defp range_header({offset, length}), do: {"x-ms-range", "bytes=#{offset}-#{offset + length - 1}"}
-
   @impl Fil.Adapter
   def write(state, path, content, opts) do
     key = ObjectStore.key(state, path)
 
-    case route(content, opts) do
+    case ObjectStore.route(content, opts, @max_put, nil) do
       :put ->
         put_blob(state, key, content, opts)
 
       :put_stream ->
         put_stream(state, key, content, opts)
 
-      {:blocks, content, size} ->
+      {:parts, content, size} ->
         state
         |> BlockUpload.upload(key, content, size, opts)
         |> single(state, key, opts)
@@ -406,24 +536,10 @@ defmodule Fil.Adapter.AzureBlob do
   defp single({:single, content}, state, key, opts), do: put_blob(state, key, content, opts)
   defp single(result, _state, _key, _opts), do: result
 
-  # Content in memory is one Put Blob, up to Azure's limit of 5000 MiB for one. So is a stream of known size without a
-  # checksum, sent as it's read. Anything else is uploaded in blocks (see `Fil.Adapter.AzureBlob.BlockUpload`).
-  defp route(content, opts) do
-    if Content.iodata?(content) do
-      size = IO.iodata_length(content)
-      if size > @max_put, do: {:blocks, [IO.iodata_to_binary(content)], size}, else: :put
-    else
-      route_stream(content, opts[:size], opts[:checksum])
-    end
-  end
-
-  defp route_stream(_stream, size, nil) when is_integer(size) and size <= @max_put, do: :put_stream
-  defp route_stream(stream, size, _checksum), do: {:blocks, stream, size}
-
   defp put_blob(state, key, content, opts) do
     headers =
       [{"x-ms-blob-type", "BlockBlob"}, Client.length_header(content)]
-      |> Kernel.++(Client.content_type_header("content-type", opts))
+      |> Kernel.++(ObjectStore.content_type_header("content-type", opts))
       |> Kernel.++(metadata_headers(opts[:checksum], content))
       |> ObjectStore.put_if_exists(opts)
 
@@ -433,7 +549,7 @@ defmodule Fil.Adapter.AzureBlob do
   defp put_stream(state, key, content, opts) do
     headers =
       [{"x-ms-blob-type", "BlockBlob"}, {"content-length", Integer.to_string(opts[:size])}]
-      |> Kernel.++(Client.content_type_header("content-type", opts))
+      |> Kernel.++(ObjectStore.content_type_header("content-type", opts))
       |> ObjectStore.put_if_exists(opts)
 
     Client.put(state, key, headers, content)
@@ -459,17 +575,18 @@ defmodule Fil.Adapter.AzureBlob do
 
   defp download(state, key, response, opts) do
     check = if Keyword.get(opts, :verify_checksum, false), do: download_check(response.headers)
-    size = ObjectStore.content_length(response)
+    stat = ObjectStore.file_stat(response.headers, nil)
     range = ByteRange.from_options(opts)
 
-    case Download.range(size, range) do
+    case Download.range(stat.size, range) do
       :empty ->
-        {:ok, [], 0}
+        {:ok, [], %{stat | size: 0}}
 
       {range, size} ->
         get = &get_into(state, key, range, &1)
         # The label shows in `:observer` and crash reports. The key names the file, and nothing else goes in.
-        {:ok, Download.stream({__MODULE__, :stream, key}, get, check, &verify_download!/2), size}
+        stream = Download.stream({__MODULE__, :stream, key}, get, check, &verify_download!/2, state.stream_idle_timeout)
+        {:ok, stream, %{stat | size: size}}
     end
   end
 
@@ -479,7 +596,7 @@ defmodule Fil.Adapter.AzureBlob do
   end
 
   defp get_into(state, key, range, relay) do
-    headers = if range, do: [range_header(range)], else: []
+    headers = if range, do: [ObjectStore.range_header("x-ms-range", range)], else: []
 
     case Client.request(state, :get, key, headers: headers, into: Download.into(relay, range)) do
       {:ok, %{status: 206, headers: _headers}} when range == nil ->
@@ -530,12 +647,15 @@ defmodule Fil.Adapter.AzureBlob do
   @impl Fil.Adapter
   def stat(_state, ".", _opts), do: {:ok, %Stat{type: :directory}}
 
-  # `type:` skips the request for the other type: a directory needs no Get Blob Properties, and a missing file no
-  # listing.
+  # `type:` skips the request for the other type: a directory with blobs in it needs no Get Blob Properties, and a
+  # missing file no listing. An empty directory of a hierarchical namespace is only a blob, so it needs both.
   def stat(state, path, opts) do
     case Keyword.get(opts, :type) do
-      :directory -> directory_stat(state, path)
-      type -> blob_stat(state, path, type, Keyword.get(opts, :checksum))
+      :directory ->
+        with {:error, %Fil.NotFoundError{}} <- directory_stat(state, path), do: blob_stat(state, path, :regular, nil)
+
+      type ->
+        blob_stat(state, path, type, Keyword.get(opts, :checksum))
     end
   end
 
@@ -557,23 +677,7 @@ defmodule Fil.Adapter.AzureBlob do
     if folder?(ObjectStore.header(headers, "x-ms-meta-hdi_isfolder")) do
       %Stat{type: :directory}
     else
-      %Stat{
-        size:
-          headers
-          |> ObjectStore.header("content-length")
-          |> ObjectStore.integer(),
-        type: :regular,
-        mtime:
-          headers
-          |> ObjectStore.header("last-modified")
-          |> Timestamps.parse_http_date(),
-        etag:
-          headers
-          |> ObjectStore.header("etag")
-          |> ObjectStore.unquote_etag(),
-        content_type: ObjectStore.header(headers, "content-type"),
-        checksum: algorithm && Client.stored_checksum(headers, algorithm)
-      }
+      ObjectStore.file_stat(headers, algorithm && Client.stored_checksum(headers, algorithm))
     end
   end
 
@@ -622,11 +726,7 @@ defmodule Fil.Adapter.AzureBlob do
 
   defp copied(_state, _dest, status, _left), do: {:error, %Fil.UnknownError{reason: {:copy_status, status}}}
 
-  # A move onto itself is a copy onto itself, which keeps the file (or finds it there with `if_exists: :error`), without
-  # the Delete Blob that would remove it.
   @impl Fil.Adapter
-  def rename(state, path, path, opts), do: cp(state, path, path, opts)
-
   def rename(state, src, dest, opts) do
     with :ok <- cp(state, src, dest, opts), do: rm(state, src, opts)
   end
@@ -635,7 +735,13 @@ defmodule Fil.Adapter.AzureBlob do
   # left for later.
   @impl Fil.Adapter
   def rm_rf(state, path, opts) do
-    ObjectStore.rm_rf(state, &list_page(state, &1, &2, &3, &4), path, &rm(state, &1, opts))
+    ObjectStore.rm_rf(
+      state,
+      &list_page(state, &1, &2, &3, &4),
+      &stat(state, &1, type: :regular),
+      path,
+      &rm(state, &1, opts)
+    )
   end
 
   @impl Fil.Adapter
@@ -644,13 +750,18 @@ defmodule Fil.Adapter.AzureBlob do
     {:ok, Client.blob_url(base_url, ObjectStore.key(state, path), [])}
   end
 
-  # `Fil` has validated `:expires_in` (at most 7 days) and built `:disposition`.
+  # `Fil` has computed `:expires_at` and built `:disposition`. Without `st`, the URL works from the moment it's signed
+  # (Microsoft advises against a start time because of clock skew), and `:signed_at` isn't needed.
   @impl Fil.Adapter
   def signed_url(state, path, opts) do
     with :ok <- Client.check_signing(state, opts) do
-      fields = %{permissions: "r", disposition: Keyword.get(opts, :disposition)}
-      {url, _expires_at} = Client.sas_url(state, path, fields, opts)
-      {:ok, url}
+      fields = %{
+        permissions: "r",
+        expires: Keyword.fetch!(opts, :expires_at),
+        disposition: Keyword.get(opts, :disposition)
+      }
+
+      {:ok, Client.sas_url(state, path, fields)}
     end
   end
 
@@ -664,12 +775,15 @@ defmodule Fil.Adapter.AzureBlob do
 
       headers =
         [{"x-ms-blob-type", "BlockBlob"}]
-        |> Kernel.++(Client.content_type_header("content-type", opts))
+        |> Kernel.++(ObjectStore.content_type_header("content-type", opts))
         |> ObjectStore.put_if_exists(opts)
         |> Map.new()
 
-      {url, expires_at} = Client.sas_url(state, path, %{permissions: permissions}, opts)
-      {:ok, %{method: :put, url: url, headers: headers, fields: [], expires_at: expires_at}}
+      signed_at = Keyword.fetch!(opts, :signed_at)
+      expires_at = Keyword.fetch!(opts, :expires_at)
+      url = Client.sas_url(state, path, %{permissions: permissions, expires: expires_at})
+
+      {:ok, %{method: :put, url: url, headers: headers, fields: [], signed_at: signed_at, expires_at: expires_at}}
     end
   end
 
@@ -727,7 +841,7 @@ defmodule Fil.Adapter.AzureBlob do
     with {:ok, result} <- list_request(state, params) do
       listed = XML.children(result, "Blobs")
       blobs = for blobs <- listed, blob <- XML.children(blobs, "Blob"), do: blob_listing(blob)
-      prefixes = for blobs <- listed, prefix <- XML.children(blobs, "BlobPrefix"), do: XML.text(prefix, "Name")
+      prefixes = for blobs <- listed, prefix <- XML.children(blobs, "BlobPrefix"), do: listed_name(prefix)
 
       {:ok, blobs, prefixes, XML.text(result, "NextMarker")}
     end
@@ -741,10 +855,23 @@ defmodule Fil.Adapter.AzureBlob do
     end
   end
 
+  # Azure percent-encodes a name with characters XML can't hold, and marks it with `Encoded="true"`.
+  defp listed_name(element) do
+    case XML.children(element, "Name") do
+      [{_tag, [{"Encoded", "true"}], _children} = name] ->
+        name
+        |> XML.text()
+        |> URI.decode()
+
+      [name] ->
+        XML.text(name)
+    end
+  end
+
   # A directory of a hierarchical namespace, and a blob whose name ends in `/` (an empty "folder" made by a tool), are
   # listed as directories.
   defp blob_listing(blob) do
-    name = XML.text(blob, "Name")
+    name = listed_name(blob)
 
     if folder?(metadata(blob, "hdi_isfolder")) or String.ends_with?(name, "/") do
       {name, %Stat{type: :directory}}

@@ -121,6 +121,10 @@ disk
 |> MyApp.Compression.attach()
 ```
 
+`Fil.Plugin.Thumbnails` collects an image write into memory and decodes it before it calls `next`, so it goes after
+`Fil.Plugin.Validation`, whose `:max_size` and content types then refuse an upload before it's read whole, and before
+plugins that change content. Its docs show the order.
+
 Plugins from the `:plugins` option are attached first, in the order they're listed. Attaching a name that's already
 attached replaces its callback in the same position. `Fil.detach/2` removes it.
 
@@ -282,6 +286,20 @@ On S3, a stream without a size is uploaded in parts. A plugin that knows the new
 So offsets always count bytes of the content as the caller gets it. The options are in `op.options`: a plugin that
 keeps what a read returned, such as a cache, checks for `:offset` and `:length` there and keeps only whole files.
 
+A plugin that transforms the result changes what the scans of other plugins (`Fil.Op.scan_result/4`) see on a ranged
+read:
+
+  * a scan attached before the transforming plugin reads the file from its start, not the part the caller gets. On
+    `Fil.stream/3`, it reads only up to the end of the part, and its `done` doesn't run, because `Fil` stops reading
+    once the part is cut
+  * a scan attached after it doesn't run on a ranged `Fil.stream/3`, because the whole file is read again past it, so
+    a scan that refuses content doesn't refuse it there. On a ranged `Fil.read/3`, it runs on the part, because
+    content in memory is scanned before the transform
+
+A scan that has to run on every read is attached before the transforming plugin and accepts that it sees more than the
+part (with no `done` on a ranged stream), or checks `op.options` for `:offset` and `:length`, as a cache does, to
+tell which reads it may miss.
+
 `Fil.stat/3` and `Fil.ls/3` describe the content the same way, as `Fil.read/3` and `Fil.stream/3` return it. `Fil.Plug`
 resolves a range against the size in the stat and sends it as the total in `content-range`, so a plugin that changes the
 size of reads sets `size` in the `:stat` result and in the stats of the `:ls` result to the size it delivers. A plugin
@@ -370,7 +388,10 @@ before the adapter sees it, so a rewritten path can't escape the disk root eithe
 A `Fil.cp/3` or `Fil.rename/3` within one disk is a single `:cp` or `:rename` operation, with the destination in
 `op.dest`. Across two disks, `Fil` streams from the source disk and writes the stream to the destination disk (and
 deletes the source after a rename), so each disk's plugins see ordinary reads, writes and deletes. In
-`Fil.Telemetry`, those operations are nested in a `:cp` or `:rename` event.
+`Fil.Telemetry`, those operations are nested in a `:cp` or `:rename` event. A rename off a disk with
+`Fil.Plugin.ReadOnly` is refused before the read, so no plugin sees it. A plugin of your own that refuses `:rm` fails
+the rename on the delete, after the copy, and the copy stays at the destination, because `Fil` can't tell beforehand
+that a plugin of your own refuses deletes. To refuse every change to a disk, attach `Fil.Plugin.ReadOnly`.
 
 ## Writing other files
 

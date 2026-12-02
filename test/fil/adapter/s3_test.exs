@@ -1,5 +1,6 @@
 defmodule Fil.Adapter.S3Test do
   alias Fil.Adapter.S3
+  alias Fil.Adapter.S3Test.LargeCopy
   alias Fil.AdapterCase
   alias Fil.ReqStub
 
@@ -11,6 +12,7 @@ defmodule Fil.Adapter.S3Test do
 
   @mib 1_048_576
   @part 5 * @mib
+  @large 6 * 1024 ** 3
 
   @access_key_id "AKIDEXAMPLE"
   @secret_access_key "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
@@ -27,6 +29,7 @@ defmodule Fil.Adapter.S3Test do
         public_endpoint: "http://localhost:9090",
         path_style: false,
         part_size: 2 * @part,
+        stream_idle_timeout: 1_000,
         req_options: [receive_timeout: 1_000]
       ]
 
@@ -78,6 +81,14 @@ defmodule Fil.Adapter.S3Test do
 
       assert {:ok, "content"} = Fil.read(disk, "a.txt")
       assert request!().query_params == %{"extra" => "1"}
+    end
+
+    test "rejects a stream_idle_timeout that isn't a positive integer or :infinity" do
+      for timeout <- [-1, 0, 1.5, "60000"] do
+        assert_raise ArgumentError, ~r/invalid value for :stream_idle_timeout/, fn ->
+          Fil.disk(adapter: S3, bucket: "b", stream_idle_timeout: timeout)
+        end
+      end
     end
 
     test "rejects req_options that aren't a keyword list" do
@@ -155,7 +166,13 @@ defmodule Fil.Adapter.S3Test do
       assert {:ok, refs} = Fil.ls(disk, "photos")
 
       assert Enum.map(refs, & &1.path) == ["photos/2026", "photos/a.jpg"]
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "uploads/photos/", "delimiter" => "/"}
+
+      assert request!().query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "uploads/photos/",
+               "delimiter" => "/"
+             }
     end
 
     test "the disk root lists the root prefix" do
@@ -164,19 +181,26 @@ defmodule Fil.Adapter.S3Test do
       disk = disk(root: "uploads")
 
       assert {:ok, []} = Fil.ls(disk)
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "uploads/", "delimiter" => "/"}
+
+      assert request!().query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "uploads/",
+               "delimiter" => "/"
+             }
     end
 
     test "rm_rf deletes by full key" do
-      stub([response(200, list_under_root_recursive()), response(204)])
+      stub([response(404), response(200, keys_page(["uploads/photos/a.jpg"], nil)), response(204)])
 
       disk = disk(root: "uploads")
 
       assert {:ok, 1} = Fil.rm_rf(disk, "photos")
 
-      [list, delete] = requests()
+      [file, list, delete] = requests()
 
-      assert list.query_params == %{"list-type" => "2", "prefix" => "uploads/photos"}
+      assert file.request_path == "/uploads/photos"
+      assert list.query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "uploads/photos/"}
       assert delete.request_path == "/uploads/photos/a.jpg"
     end
 
@@ -303,12 +327,149 @@ defmodule Fil.Adapter.S3Test do
       assert Exception.message(error) =~ "the storage is unavailable (:timeout)"
     end
 
+    test "no free connection in the pool is unavailable" do
+      %{endpoint: endpoint, req_options: req_options} = Fil.PoolHelper.exhaust(__MODULE__.Finch)
+      disk = disk(endpoint: endpoint, req_options: req_options)
+
+      assert {:error, %Fil.UnavailableError{reason: :pool_timeout, op: :stat, path: "a.txt", disk: ^disk}} =
+               Fil.stat(disk, "a.txt")
+
+      assert_raise Fil.UnavailableError, ~r/:pool_timeout/, fn -> Fil.stat!(disk, "a.txt") end
+    end
+
+    test "bad req_options raise" do
+      disk = disk(req_options: [bogus: 1])
+
+      assert_raise ArgumentError, ~r/unknown option :bogus/, fn -> Fil.stat(disk, "a.txt") end
+    end
+
     test "a redirect or a 400 that names a region is a configuration error" do
       stub([response(301, "", [{"x-amz-bucket-region", "us-west-2"}])])
       assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.read(disk(), "a.txt")
 
       stub([response(400, error_xml("AuthorizationHeaderMalformed"), [{"x-amz-bucket-region", "us-west-2"}])])
       assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.read(disk(), "a.txt")
+
+      stub([response(400, error_xml("IllegalLocationConstraintException"), [{"x-amz-bucket-region", "ap-east-1"}])])
+      assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "ap-east-1"}}} = Fil.read(disk(), "a.txt")
+    end
+
+    test "a HEAD without a body is a configuration error if it names a region" do
+      stub([response(400, "", [{"x-amz-bucket-region", "us-west-2"}])])
+      assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.stat(disk(), "a.txt")
+    end
+
+    test "a 400 with another code is that error, even if it names a region" do
+      stub([response(400, error_xml("InvalidArgument"), [{"x-amz-bucket-region", "us-east-1"}])])
+      assert {:error, %Fil.UnknownError{reason: "InvalidArgument"}} = Fil.read(disk(), "a.txt")
+    end
+
+    test "the disk's own region is never a wrong region" do
+      own = [{"x-amz-bucket-region", "eu-central-1"}]
+
+      stub([response(400, "", own)])
+      assert {:error, %Fil.UnknownError{reason: {:http_status, 400}}} = Fil.stat(disk(), "a.txt")
+
+      stub([response(400, "Bad Request", own)])
+      assert {:error, %Fil.UnknownError{reason: {:http_status, 400}}} = Fil.read(disk(), "a.txt")
+
+      stub([response(301, "", own)])
+      assert {:error, %Fil.UnknownError{reason: {:http_status, 301}}} = Fil.read(disk(), "a.txt")
+    end
+
+    test "AuthorizationHeaderMalformed names the region in its body when the header is missing" do
+      body = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <Error><Code>AuthorizationHeaderMalformed</Code><Region>us-west-2</Region><RequestId>ABC</RequestId></Error>
+      """
+
+      stub([response(400, body)])
+      assert {:error, %Fil.ConfigurationError{reason: {:wrong_region, "us-west-2"}}} = Fil.read(disk(), "a.txt")
+    end
+  end
+
+  describe "create_bucket/2" do
+    test "creates the disk's bucket in its region and returns the disk" do
+      stub([response(200)])
+      uploads = disk(root: "uploads")
+
+      assert S3.create_bucket(uploads) == {:ok, uploads}
+
+      request = request!()
+
+      assert {request.method, request.host, request.request_path} ==
+               {"PUT", "bucket.s3.eu-central-1.amazonaws.com", "/"}
+
+      assert header(request, "authorization") =~ "AWS4-HMAC-SHA256"
+      assert request.assigns.body =~ "<LocationConstraint>eu-central-1</LocationConstraint>"
+    end
+
+    test "sends no location in us-east-1" do
+      stub([response(200)])
+
+      us_east = disk(region: "us-east-1")
+      assert {:ok, _disk} = S3.create_bucket(us_east)
+      assert request!().assigns.body == ""
+    end
+
+    test "public_read: allows anonymous reads of the whole bucket after creating it" do
+      stub([response(200), response(204)])
+
+      uploads = disk(root: "uploads")
+      assert {:ok, _disk} = S3.create_bucket(uploads, public_read: true)
+
+      [_create, policy] = requests()
+      assert {policy.method, policy.request_path, policy.query_string} == {"PUT", "/", "policy="}
+
+      assert JSON.decode!(policy.assigns.body) == %{
+               "Version" => "2012-10-17",
+               "Statement" => [
+                 %{
+                   "Effect" => "Allow",
+                   "Principal" => "*",
+                   "Action" => ["s3:GetObject"],
+                   "Resource" => ["arn:aws:s3:::bucket/*"]
+                 }
+               ]
+             }
+    end
+
+    test "a bucket of its own is created, and is left as it is" do
+      stub([response(409, error_xml("BucketAlreadyOwnedByYou"))])
+
+      assert {:ok, _disk} = S3.create_bucket(disk(), public_read: true)
+    end
+
+    test "a refused policy returns its error" do
+      stub([response(200), response(403, error_xml("AccessDenied"))])
+
+      assert {:error, %Fil.AccessDeniedError{reason: "AccessDenied"}} = S3.create_bucket(disk(), public_read: true)
+    end
+
+    test "returns the mapped error with only its reason" do
+      for {code, error} <- [
+            {"BucketAlreadyExists", Fil.AlreadyExistsError},
+            {"InvalidBucketName", Fil.ConfigurationError},
+            {"AccessDenied", Fil.AccessDeniedError}
+          ] do
+        stub([response(409, error_xml(code))])
+
+        assert {:error, %^error{reason: ^code, op: nil, path: nil, disk: nil}} = S3.create_bucket(disk())
+      end
+    end
+
+    test "the bang variant returns the disk or raises the error" do
+      stub([response(200)])
+      assert S3.create_bucket!(disk()) == disk()
+
+      stub([response(409, error_xml("BucketAlreadyExists"))])
+      assert_raise Fil.AlreadyExistsError, fn -> S3.create_bucket!(disk()) end
+    end
+
+    test "raises for another adapter or an unknown option" do
+      memory = Fil.disk(adapter: Fil.Adapter.Memory)
+      assert_raise ArgumentError, ~r/Fil.Adapter.S3/, fn -> S3.create_bucket(memory) end
+      assert_raise NimbleOptions.ValidationError, fn -> S3.create_bucket(disk(), public_read: :yes) end
     end
   end
 
@@ -465,6 +626,27 @@ defmodule Fil.Adapter.S3Test do
       request = request!()
       assert request.assigns.body == "CONTENT"
       assert header(request, "x-amz-content-sha256") == sha256("CONTENT")
+    end
+
+    @tag :tmp_dir
+    test "a size a plugin declares after a transform is sent, also when it equals the file's", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "a.txt")
+      File.write!(path, "content")
+      stub([response(200)])
+
+      declaring =
+        Fil.attach(disk(), :upcase, fn op, next, _opts ->
+          op
+          |> Fil.Op.update_content(stream: &Stream.map(&1, fn chunk -> String.upcase(chunk) end))
+          |> Fil.Op.put_option(:size, 7)
+          |> next.()
+        end)
+
+      assert {:ok, _} = Fil.write(declaring, "a.txt", {:file, path})
+
+      request = request!()
+      assert {request.assigns.body, header(request, "content-length")} == {"CONTENT", "7"}
+      assert header(request, "x-amz-content-sha256") == "UNSIGNED-PAYLOAD"
     end
 
     test "a stream from Fil.stream/3 keeps its size through a plugin that leaves it as it is" do
@@ -1108,6 +1290,73 @@ defmodule Fil.Adapter.S3Test do
       refute_received _leftover
     end
 
+    test "a reader idle for longer than :stream_idle_timeout ends the download and gets Fil.UnavailableError" do
+      disk = disk(stream_idle_timeout: 50)
+      test = self()
+
+      Req.Test.verify!(__MODULE__)
+      Req.Test.expect(__MODULE__, &send_resp(&1, 200, ""))
+
+      Req.Test.expect(__MODULE__, fn conn ->
+        send(test, {:download, self()})
+        reply(conn, response(200, ["a", "b", "c"]))
+      end)
+
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      error =
+        assert_raise Fil.UnavailableError, fn ->
+          Enum.each(stream, fn "a" ->
+            assert_received {:download, download}
+            monitor = Process.monitor(download)
+            assert_receive {:DOWN, ^monitor, :process, ^download, _reason}, 1_000
+          end)
+        end
+
+      assert {error.op, error.path, error.disk, error.reason} == {:read, "a.txt", disk, :idle_timeout}
+    end
+
+    test "a reader that keeps within :stream_idle_timeout gets the whole content, however long it takes" do
+      chunks = Enum.map(1..30, &Integer.to_string/1)
+      stub([response(200), response(200, chunks)])
+
+      disk = disk(stream_idle_timeout: 100)
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      assert stream
+             |> Stream.each(fn _chunk -> Process.sleep(20) end)
+             |> Enum.to_list() == chunks
+    end
+
+    test "stream_idle_timeout: :infinity never ends the download" do
+      test = self()
+
+      Req.Test.verify!(__MODULE__)
+      Req.Test.expect(__MODULE__, &send_resp(&1, 200, ""))
+
+      Req.Test.expect(__MODULE__, fn conn ->
+        send(test, {:download, self()})
+        reply(conn, response(200, ["a", "b"]))
+      end)
+
+      disk = disk(stream_idle_timeout: :infinity)
+      assert {:ok, stream} = Fil.stream(disk, "a.txt")
+
+      read =
+        Enum.map(stream, fn
+          "a" ->
+            assert_received {:download, download}
+            monitor = Process.monitor(download)
+            refute_receive {:DOWN, ^monitor, :process, ^download, _reason}, 200
+            "a"
+
+          chunk ->
+            chunk
+        end)
+
+      assert read == ["a", "b"]
+    end
+
     test "a missing object is asked again with GetObject, for the error code" do
       stub([response(404), response(404, error_xml("NoSuchBucket"))])
 
@@ -1200,6 +1449,13 @@ defmodule Fil.Adapter.S3Test do
 
       assert {:ok, stream} = Fil.stream(disk(), "a.txt", offset: 3, length: 2)
       assert Enum.join(stream) == "34"
+    end
+
+    test "a stream cuts a 206 that holds more than the range to the range" do
+      stub([response(200, "", [{"content-length", "10"}]), response(206, ["34", "567"])])
+
+      assert {:ok, stream} = Fil.stream(disk(), "a.txt", offset: 3, length: 3)
+      assert Enum.join(stream) == "345"
     end
 
     test "a stream without a size from the HeadObject sends the range as it is" do
@@ -1296,25 +1552,6 @@ defmodule Fil.Adapter.S3Test do
       assert {:error, %Fil.UnknownError{reason: "InvalidArgument"}} = Fil.cp(disk(), "a.txt", "b.txt")
     end
 
-    test "a copy or a move onto itself only checks that the file is there" do
-      for copy_or_move <- [&Fil.cp/4, &Fil.rename/4] do
-        stub([response(200)])
-        assert {:ok, %Fil.Ref{path: "a.txt"}} = copy_or_move.(disk(), "a.txt", "a.txt", [])
-        assert [%{method: "HEAD"}] = requests()
-
-        stub([response(200)])
-
-        assert {:error, %Fil.AlreadyExistsError{path: "a.txt", reason: :eexist}} =
-                 copy_or_move.(disk(), "a.txt", "a.txt", if_exists: :error)
-
-        assert [%{method: "HEAD"}] = requests()
-
-        stub([response(404)])
-        assert {:error, %Fil.NotFoundError{reason: {:http_status, 404}}} = copy_or_move.(disk(), "a.txt", "a.txt", [])
-        assert [%{method: "HEAD"}] = requests()
-      end
-    end
-
     test "rename copies and then deletes" do
       stub([response(200, "<CopyObjectResult/>"), response(204)])
 
@@ -1355,6 +1592,146 @@ defmodule Fil.Adapter.S3Test do
     end
   end
 
+  describe "copies over 5 GiB" do
+    test "a copy that CopyObject refuses is copied in parts when the source is over 5 GiB" do
+      for code <- ["InvalidRequest", "EntityTooLarge"] do
+        stub([response(400, error_xml(code)), large_head() | large_copy_responses()])
+
+        assert {:ok, ref} = Fil.cp(disk(), "a.bin", "copy.bin")
+        assert ref.path == "copy.bin"
+
+        [copy_object, head, create | rest] = requests()
+        {parts, [complete]} = Enum.split(rest, -1)
+
+        assert header(copy_object, "x-amz-copy-source") == "/bucket/a.bin"
+        assert {head.method, head.request_path} == {"HEAD", "/a.bin"}
+        assert {create.method, create.request_path, create.query_params} == {"POST", "/copy.bin", %{"uploads" => ""}}
+
+        for {part, number} <- Enum.with_index(parts, 1) do
+          assert {part.method, part.request_path} == {"PUT", "/copy.bin"}
+          assert part.query_params == %{"partNumber" => Integer.to_string(number), "uploadId" => "UP"}
+          assert header(part, "x-amz-copy-source") == "/bucket/a.bin"
+          assert header(part, "x-amz-copy-source-if-match") == ~s("source-etag")
+          assert part.assigns.body == ""
+        end
+
+        # Equal parts of 512 MiB that cover the object without gaps or overlaps.
+        ranges = Enum.map(parts, &copied_range/1)
+        assert ranges == for(first <- 0..(@large - 1)//(512 * @mib), do: {first, first + 512 * @mib - 1})
+
+        assert {complete.method, complete.request_path, complete.query_params} ==
+                 {"POST", "/copy.bin", %{"uploadId" => "UP"}}
+
+        assert completed_parts(complete) == for(number <- 1..12, do: {Integer.to_string(number), ~s("e#{number}")})
+        assert header(complete, "if-none-match") == nil
+      end
+    end
+
+    test "the upload keeps the content type, the metadata and the content headers of the source" do
+      disk = disk(req_options: [adapter: LargeCopy])
+      assert {:ok, _} = Fil.cp(disk, "a.bin", "copy.bin")
+
+      assert_received {LargeCopy, :post, "uploads=", headers}
+
+      assert %{
+               "content-type" => ["video/mp4"],
+               "x-amz-meta-owner" => ["ada"],
+               "cache-control" => ["max-age=60"],
+               "content-disposition" => ["attachment"],
+               "content-encoding" => ["gzip"]
+             } = headers
+
+      refute Map.has_key?(headers, "etag")
+      refute Map.has_key?(headers, "last-modified")
+    end
+
+    test "if_exists: :error is checked when the upload completes" do
+      stub(
+        [response(400, error_xml("InvalidRequest")), large_head(), response(200, initiate_xml("UP"))] ++
+          copy_part_responses(12) ++ [response(412, error_xml("PreconditionFailed")), response(204)]
+      )
+
+      assert {:error, %Fil.AlreadyExistsError{op: :cp, path: "copy.bin"}} =
+               Fil.cp(disk(), "a.bin", "copy.bin", if_exists: :error)
+
+      [copy_object | requests] = requests()
+      assert header(copy_object, "if-none-match") == "*"
+
+      assert [complete, abort] = Enum.take(requests, -2)
+      assert header(complete, "if-none-match") == "*"
+      assert {abort.method, abort.query_params} == {"DELETE", %{"uploadId" => "UP"}}
+    end
+
+    test "a source that changes during the copy aborts the upload and is a conflict" do
+      for failed <- [response(412, error_xml("PreconditionFailed")), response(200, error_xml("PreconditionFailed"))] do
+        stub([
+          response(400, error_xml("InvalidRequest")),
+          large_head(),
+          response(200, initiate_xml("UP")),
+          copy_part_response("e1"),
+          failed,
+          response(204)
+        ])
+
+        assert {:error, %Fil.ConflictError{reason: :source_changed, op: :cp, path: "a.bin"}} =
+                 Fil.cp(disk(), "a.bin", "copy.bin")
+
+        abort = List.last(requests())
+        assert {abort.method, abort.request_path, abort.query_params} == {"DELETE", "/copy.bin", %{"uploadId" => "UP"}}
+      end
+    end
+
+    test "a part that fails aborts the upload" do
+      stub([
+        response(400, error_xml("InvalidRequest")),
+        large_head(),
+        response(200, initiate_xml("UP")),
+        response(403, error_xml("AccessDenied")),
+        response(204)
+      ])
+
+      assert {:error, %Fil.AccessDeniedError{reason: "AccessDenied"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      assert ["PUT", "HEAD", "POST", "PUT", "DELETE"] == Enum.map(requests(), & &1.method)
+    end
+
+    test "a refused copy of a source of 5 GiB or less or without an ETag fails, and a missing source is not found" do
+      head = response(200, "", [{"content-length", Integer.to_string(5 * 1024 ** 3)}])
+      stub([response(400, error_xml("InvalidRequest")), head])
+
+      assert {:error, %Fil.UnknownError{reason: "InvalidRequest"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      stub([response(400, error_xml("EntityTooLarge")), head])
+
+      assert {:error, %Fil.InvalidContentError{reason: "EntityTooLarge"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      without_etag = response(200, "", [{"content-length", Integer.to_string(@large)}])
+      stub([response(400, error_xml("InvalidRequest")), without_etag])
+
+      assert {:error, %Fil.UnknownError{reason: "InvalidRequest"}} = Fil.cp(disk(), "a.bin", "copy.bin")
+
+      stub([response(400, error_xml("InvalidRequest")), response(404)])
+
+      assert {:error, %Fil.NotFoundError{reason: {:http_status, 404}}} = Fil.cp(disk(), "a.bin", "copy.bin")
+    end
+
+    test "a rename copies in parts and then deletes the source" do
+      stub(
+        Enum.concat([
+          [response(400, error_xml("InvalidRequest")), large_head()],
+          large_copy_responses(),
+          [response(204)]
+        ])
+      )
+
+      assert {:ok, ref} = Fil.rename(disk(), "a.bin", "copy.bin")
+      assert ref.path == "copy.bin"
+
+      delete = List.last(requests())
+      assert {delete.method, delete.request_path, delete.query_params} == {"DELETE", "/a.bin", %{}}
+    end
+  end
+
   describe "ls/2" do
     test "asks for one level and pages through the results" do
       stub([response(200, list_page_one()), response(200, list_page_two())])
@@ -1372,10 +1749,16 @@ defmodule Fil.Adapter.S3Test do
 
       [first, second] = requests()
 
-      assert first.query_params == %{"list-type" => "2", "prefix" => "photos/", "delimiter" => "/"}
+      assert first.query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "photos/",
+               "delimiter" => "/"
+             }
 
       assert second.query_params == %{
                "list-type" => "2",
+               "encoding-type" => "url",
                "prefix" => "photos/",
                "delimiter" => "/",
                "continuation-token" => "1ueGcxLPRx1Tr"
@@ -1401,7 +1784,7 @@ defmodule Fil.Adapter.S3Test do
 
       assert {:ok, _} = Fil.ls(disk(), "photos", recursive: true)
 
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "photos/"}
+      assert request!().query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "photos/"}
     end
 
     test "the disk root lists without a prefix" do
@@ -1409,7 +1792,12 @@ defmodule Fil.Adapter.S3Test do
 
       assert {:ok, _} = Fil.ls(disk())
 
-      assert request!().query_params == %{"list-type" => "2", "prefix" => "", "delimiter" => "/"}
+      assert request!().query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "",
+               "delimiter" => "/"
+             }
     end
 
     test "skips the directory marker object" do
@@ -1430,10 +1818,55 @@ defmodule Fil.Adapter.S3Test do
       assert Enum.map(refs, & &1.path) == ["photos/2026", "photos/empty"]
     end
 
+    test "lists a name that's a file and a directory once per type" do
+      stub([response(200, file_and_directory_page())])
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :regular}, {"dir/x", :directory}]
+
+      stub([response(200, file_and_directory_page())])
+
+      assert {:ok, [directory]} = Fil.ls(disk(), "dir", type: :directory)
+      assert directory.path == "dir/x"
+    end
+
+    test "a wildcard finds the files under a directory named like a file" do
+      stub([response(200, file_and_directory_page()), response(200, keys_page(["dir/x/y"], nil))])
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "dir/*/y")
+      assert Enum.map(refs, & &1.path) == ["dir/x/y"]
+    end
+
+    test "leaves out keys with an empty segment or a leading slash, so no ref names another key" do
+      stub([
+        response(200, keys_page(["lead"], nil, ["/", "dir/"])),
+        response(200, keys_page(["dir/x"], nil, ["dir//"])),
+        response(200, keys_page(["/lead", "dir//x", "dir/x", "lead"], nil))
+      ])
+
+      assert {:ok, refs} = Fil.ls(disk(), ".")
+      assert Enum.map(refs, & &1.path) == ["dir", "lead"]
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, & &1.path) == ["dir/x"]
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "**")
+      assert Enum.map(refs, & &1.path) == ["dir", "dir/x", "lead"]
+    end
+
     test "an unparsable body is unavailable" do
       stub([response(200, "not xml at all")])
 
       assert {:error, %Fil.UnavailableError{reason: :invalid_xml}} = Fil.ls(disk(), "photos")
+    end
+
+    test "asks for URL-encoded keys and decodes them, so a key with a control character doesn't break the listing" do
+      stub([response(200, list_url_encoded())])
+
+      assert {:ok, refs} = Fil.ls(disk(), "photos")
+
+      assert Enum.map(refs, & &1.path) == ["photos/a b+c.jpg", "photos/sub dir"]
+      assert request!().query_params["encoding-type"] == "url"
     end
   end
 
@@ -1471,7 +1904,14 @@ defmodule Fil.Adapter.S3Test do
 
       assert [request] = requests()
       assert request.method == "GET"
-      assert request.query_params == %{"list-type" => "2", "prefix" => "photos/", "delimiter" => "/", "max-keys" => "2"}
+
+      assert request.query_params == %{
+               "list-type" => "2",
+               "encoding-type" => "url",
+               "prefix" => "photos/",
+               "delimiter" => "/",
+               "max-keys" => "2"
+             }
 
       stub([response(200, empty_list())])
       refute Fil.dir?(disk(), "a.jpg")
@@ -1519,13 +1959,14 @@ defmodule Fil.Adapter.S3Test do
 
   describe "rm_rf/1" do
     test "lists and then deletes every key underneath" do
-      stub([response(200, list_recursive()), response(204), response(204)])
+      stub([response(404), response(200, list_recursive()), response(204), response(204)])
 
       assert {:ok, 2} = Fil.rm_rf(disk(), "photos")
 
-      [list, first, second] = requests()
+      [file, list, first, second] = requests()
 
-      assert list.query_params == %{"list-type" => "2", "prefix" => "photos"}
+      assert {file.method, file.request_path} == {"HEAD", "/photos"}
+      assert list.query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "photos/"}
       assert Enum.map([first, second], & &1.method) == ["DELETE", "DELETE"]
 
       assert Enum.map([first, second], & &1.request_path) == [
@@ -1534,27 +1975,62 @@ defmodule Fil.Adapter.S3Test do
              ]
     end
 
-    test "ignores keys that only share a name prefix" do
-      stub([response(200, list_sibling_prefix()), response(204)])
+    test "removes a file named like the directory" do
+      stub([
+        response(200, "", [{"content-length", "1"}]),
+        response(204),
+        response(200, keys_page(["photos/a.jpg"], nil)),
+        response(204)
+      ])
 
-      assert {:ok, 1} = Fil.rm_rf(disk(), "photos")
+      assert {:ok, 2} = Fil.rm_rf(disk(), "photos")
 
-      [_list, delete] = requests()
+      [file, first, _list, second] = requests()
 
-      assert delete.request_path == "/photos/a.jpg"
+      assert {file.method, file.request_path} == {"HEAD", "/photos"}
+      assert Enum.map([first, second], & &1.request_path) == ["/photos", "/photos/a.jpg"]
+    end
+
+    test "lists the directory with a slash, so siblings that only share a name prefix stay" do
+      stub([response(404), response(200, empty_list())])
+
+      assert {:ok, 0} = Fil.rm_rf(disk(), "photos")
+
+      [file, list] = requests()
+
+      assert {file.method, file.request_path} == {"HEAD", "/photos"}
+      assert list.query_params == %{"list-type" => "2", "encoding-type" => "url", "prefix" => "photos/"}
     end
 
     test "stops at the first key it cannot delete" do
-      stub([response(200, list_recursive()), response(403, error_xml("AccessDenied"))])
+      stub([response(404), response(200, list_recursive()), response(403, error_xml("AccessDenied"))])
 
       assert {:error, %Fil.AccessDeniedError{reason: "AccessDenied"}} = Fil.rm_rf(disk(), "photos")
     end
 
+    test "deletes the keys of each page before it lists the next" do
+      stub([
+        response(404),
+        response(200, keys_page(["photos/c.jpg", "photos/d.jpg"], "token-2")),
+        response(204),
+        response(204),
+        response(200, keys_page(["photos/a.jpg"], nil)),
+        response(204)
+      ])
+
+      assert {:ok, 3} = Fil.rm_rf(disk(), "photos")
+
+      [_file, _first, c, d, second, a] = requests()
+
+      assert second.query_params["continuation-token"] == "token-2"
+      assert Enum.map([c, d, a], & &1.request_path) == ["/photos/c.jpg", "/photos/d.jpg", "/photos/a.jpg"]
+    end
+
     test "deletes nothing when there is nothing" do
-      stub([response(200, empty_list())])
+      stub([response(404), response(200, empty_list())])
 
       assert {:ok, 0} = Fil.rm_rf(disk(), "photos")
-      assert length(requests()) == 1
+      assert length(requests()) == 2
     end
   end
 
@@ -1597,6 +2073,32 @@ defmodule Fil.Adapter.S3Test do
       assert query["X-Amz-SignedHeaders"] == "host"
       assert query["X-Amz-Signature"] =~ ~r/^[0-9a-f]{64}$/
       assert requests() == []
+    end
+
+    test "presigns at the start of the window, until expires_in after its end" do
+      {window_start, url} =
+        Fil.WindowHelper.within(3600, fn -> Fil.signed_url!(disk(), "logo.png", window: 3600, expires_in: 1800) end)
+
+      query = query(url)
+
+      assert signed_at(query) == DateTime.from_unix!(window_start)
+      assert query["X-Amz-Expires"] == "5400"
+    end
+
+    test "presigns at signed_at" do
+      signed_at =
+        :second
+        |> System.os_time()
+        |> Kernel.-(60)
+        |> DateTime.from_unix!()
+
+      query =
+        disk()
+        |> Fil.signed_url!("logo.png", signed_at: signed_at, expires_in: 300)
+        |> query()
+
+      assert signed_at(query) == signed_at
+      assert query["X-Amz-Expires"] == "300"
     end
 
     test "presigns a PUT differently" do
@@ -1668,7 +2170,6 @@ defmodule Fil.Adapter.S3Test do
       end
 
       assert disposition.("docs/../cv.pdf", disposition: :attachment) == ~s(attachment; filename="cv.pdf")
-      assert disposition.("", disposition: :attachment) == "attachment"
 
       assert_raise ArgumentError, ~r/can't be empty/, fn ->
         Fil.signed_url(disk(), "cv.pdf", disposition: {:attachment, ""})
@@ -2034,6 +2535,39 @@ defmodule Fil.Adapter.S3Test do
 
   defp part_response(etag), do: response(200, "", [{"etag", ~s("#{etag}")}])
 
+  # The HeadObject of a source of 6 GiB, too large for one CopyObject.
+  defp large_head do
+    response(200, "", [
+      {"content-length", Integer.to_string(@large)},
+      {"content-type", "video/mp4"},
+      {"etag", ~s("source-etag")},
+      {"last-modified", "Wed, 21 Oct 2015 07:28:00 GMT"},
+      {"x-amz-meta-owner", "ada"},
+      {"cache-control", "max-age=60"},
+      {"content-disposition", "attachment"}
+    ])
+  end
+
+  # The 12 parts of 512 MiB that copy 6 GiB, between the creation and the completion of the upload.
+  defp large_copy_responses do
+    [response(200, initiate_xml("UP")) | copy_part_responses(12)] ++ [response(200, completed_xml())]
+  end
+
+  defp copy_part_responses(count), do: for(number <- 1..count, do: copy_part_response("e#{number}"))
+
+  defp copy_part_response(etag) do
+    response(200, ~s(<CopyPartResult><ETag>"#{etag}"</ETag></CopyPartResult>))
+  end
+
+  defp copied_range(request) do
+    ["bytes=" <> first, last] =
+      request
+      |> header("x-amz-copy-source-range")
+      |> String.split("-")
+
+    {String.to_integer(first), String.to_integer(last)}
+  end
+
   defp initiate_xml(id) do
     """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -2102,6 +2636,11 @@ defmodule Fil.Adapter.S3Test do
     |> URI.parse()
     |> Map.fetch!(:query)
     |> URI.decode_query()
+  end
+
+  defp signed_at(query) do
+    {:ok, signed_at, 0} = DateTime.from_iso8601(query["X-Amz-Date"], :basic)
+    signed_at
   end
 
   # Presigns the URL's PUT again, at the time it was signed, with `headers`.
@@ -2178,6 +2717,50 @@ defmodule Fil.Adapter.S3Test do
     """
   end
 
+  # A listing page of bare keys and prefixes, with `next` as its continuation token. The fixtures above are fixed pages
+  # with stats.
+  defp keys_page(keys, next, prefixes \\ []) do
+    contents = Enum.map_join(keys, &"<Contents><Key>#{&1}</Key><Size>1</Size></Contents>")
+    prefixes = Enum.map_join(prefixes, &"<CommonPrefixes><Prefix>#{&1}</Prefix></CommonPrefixes>")
+    token = if next, do: "<NextContinuationToken>#{next}</NextContinuationToken>", else: ""
+
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult>
+      <IsTruncated>#{next != nil}</IsTruncated>
+      #{token}
+      #{contents}
+      #{prefixes}
+    </ListBucketResult>
+    """
+  end
+
+  defp file_and_directory_page do
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult>
+      <IsTruncated>false</IsTruncated>
+      <Contents><Key>dir/x</Key><Size>1</Size></Contents>
+      <CommonPrefixes><Prefix>dir/x/</Prefix></CommonPrefixes>
+    </ListBucketResult>
+    """
+  end
+
+  # What S3 sends with `encoding-type=url`: names percent-encoded, with `+` for a space.
+  defp list_url_encoded do
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult>
+      <Prefix>photos%2F</Prefix>
+      <EncodingType>url</EncodingType>
+      <IsTruncated>false</IsTruncated>
+      <Contents><Key>photos/a+b%2Bc.jpg</Key><Size>1</Size></Contents>
+      <Contents><Key>photos/x%01y.jpg</Key><Size>1</Size></Contents>
+      <CommonPrefixes><Prefix>photos/sub+dir/</Prefix></CommonPrefixes>
+    </ListBucketResult>
+    """
+  end
+
   defp list_with_marker do
     """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -2223,17 +2806,6 @@ defmodule Fil.Adapter.S3Test do
     """
   end
 
-  defp list_sibling_prefix do
-    """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <ListBucketResult>
-      <IsTruncated>false</IsTruncated>
-      <Contents><Key>photos/a.jpg</Key><Size>1</Size></Contents>
-      <Contents><Key>photos.txt</Key><Size>2</Size></Contents>
-    </ListBucketResult>
-    """
-  end
-
   defp list_under_root do
     """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -2241,17 +2813,6 @@ defmodule Fil.Adapter.S3Test do
       <IsTruncated>false</IsTruncated>
       <Contents><Key>uploads/photos/a.jpg</Key><Size>1</Size></Contents>
       <CommonPrefixes><Prefix>uploads/photos/2026/</Prefix></CommonPrefixes>
-    </ListBucketResult>
-    """
-  end
-
-  defp list_under_root_recursive do
-    """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <ListBucketResult>
-      <IsTruncated>false</IsTruncated>
-      <Contents><Key>uploads/photos/a.jpg</Key><Size>1</Size></Contents>
-      <Contents><Key>uploads/photos.txt</Key><Size>2</Size></Contents>
     </ListBucketResult>
     """
   end
@@ -2275,4 +2836,51 @@ defmodule Fil.Adapter.S3Test do
   defp requests, do: ReqStub.requests(__MODULE__)
   defp request!, do: ReqStub.request!(__MODULE__)
   defp header(request, name), do: ReqStub.header(request, name)
+
+  defmodule LargeCopy do
+    @moduledoc false
+
+    # A Req adapter that answers a copy of 6 GiB in parts and sends the test each request's headers. `Req.Test` can't
+    # stand in: it takes `content-encoding` off every request, to decompress the body.
+
+    @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t()}
+    def run(request) do
+      # The upload's guard knows the test as its first caller.
+      callers = Process.get(:"$callers", [])
+      test = List.first(callers) || self()
+      send(test, {__MODULE__, request.method, request.url.query, request.headers})
+
+      {request, response(request.method, request.url.query)}
+    end
+
+    defp response(:put, nil), do: Req.Response.new(status: 400, body: "<Error><Code>InvalidRequest</Code></Error>")
+
+    defp response(:head, nil) do
+      Req.Response.new(
+        status: 200,
+        headers: [
+          {"content-length", Integer.to_string(6 * 1024 ** 3)},
+          {"content-type", "video/mp4"},
+          {"etag", ~s("source-etag")},
+          {"last-modified", "Wed, 21 Oct 2015 07:28:00 GMT"},
+          {"x-amz-meta-owner", "ada"},
+          {"cache-control", "max-age=60"},
+          {"content-disposition", "attachment"},
+          {"content-encoding", "gzip"}
+        ]
+      )
+    end
+
+    defp response(:post, "uploads="),
+      do:
+        Req.Response.new(
+          status: 200,
+          body: "<InitiateMultipartUploadResult><UploadId>UP</UploadId></InitiateMultipartUploadResult>"
+        )
+
+    defp response(:put, "partNumber=" <> _rest),
+      do: Req.Response.new(status: 200, body: ~s(<CopyPartResult><ETag>"e"</ETag></CopyPartResult>))
+
+    defp response(:post, "uploadId=UP"), do: Req.Response.new(status: 200, body: "<CompleteMultipartUploadResult/>")
+  end
 end
