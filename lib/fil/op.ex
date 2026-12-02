@@ -191,7 +191,9 @@ defmodule Fil.Op do
   the transforms run when the caller reads it. With only `iodata:`, the stream is collected then too.
 
   On a read with `offset:` or `length:`, the adapter reads only that part of the file, but a transform gets the whole
-  file (it's read again) and `Fil` cuts the part from what the plugins return. See [Ranges](plugins.md#ranges).
+  file (it's read again) and `Fil` cuts the part from what the plugins return. So the `scan_result/4` of a plugin
+  attached before this one reads the file from its start too, and one attached after it doesn't run on a ranged
+  `Fil.stream/3`, because the file is read again past it. See [Ranges](plugins.md#ranges).
 
   A transform that raises one of `Fil`'s errors, such as `Fil.ChecksumMismatchError` for content that fails a check,
   turns a read that returns a binary into that error. On a stream, the error is raised when the caller reads it, with
@@ -303,7 +305,10 @@ defmodule Fil.Op do
   from `fun` or `done`, such as `Fil.InvalidContentError`, turns the read into that error. The result of
   `Fil.stream/3` is read when the caller reads it, and the error is raised to the caller then, with the operation, the
   path and the disk filled in. `done` runs only when the caller reads to the end: `Enum.take/2` stops before it. On a
-  read with `offset:` or `length:`, the scan reads the part the caller gets, not the whole file.
+  read with `offset:` or `length:`, the scan reads the part the caller gets, not the whole file, unless another plugin
+  transforms the result with `update_result/2`. A scan attached before that plugin reads the file from its start, and
+  on `Fil.stream/3` its `done` doesn't run. A scan attached after it doesn't run on a ranged `Fil.stream/3`, and on a
+  ranged `Fil.read/3` it reads the part. See [Ranges](plugins.md#ranges).
   """
   @spec scan_result(t(), acc, (binary(), acc -> acc), (acc -> term())) :: t() when acc: term()
   def scan_result(op, acc, fun, done \\ &scanned/1)
