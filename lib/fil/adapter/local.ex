@@ -81,9 +81,9 @@ defmodule Fil.Adapter.Local do
     * Skips the temporary `.fil-` files of writes. The disk reserves that prefix, so a file of your own whose name
       starts with `.fil-` is skipped as well.
     * A path that isn't a directory lists nothing, the same as a missing one.
-    * A directory the process can't read lists nothing too, also in a recursive listing and in `Fil.wildcard/3`.
-      Otherwise a disk rooted at a mounted volume couldn't list its root recursively, because only root can read its
-      `lost+found`. The files in such a directory still return a `Fil.AccessDeniedError` from `Fil.stat/3` or
+    * A directory the process can't read lists nothing as well, in recursive listings and `Fil.wildcard/3` too.
+      Otherwise a disk rooted at a mounted volume couldn't list its root recursively, because only the root user can
+      read its `lost+found`. The files in such a directory still return a `Fil.AccessDeniedError` from `Fil.stat/3` or
       `Fil.read/3`.
 
   ### `Fil.cp/4`
