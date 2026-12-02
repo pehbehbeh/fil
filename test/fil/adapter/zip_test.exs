@@ -484,7 +484,7 @@ defmodule Fil.Adapter.ZipTest do
     end
 
     test "longer than 1,024 bytes are left out", %{archives: archives} do
-      long = String.duplicate("a/", 512) <> "f.txt"
+      long = String.duplicate(String.duplicate("a", 30) <> "/", 34) <> "f.txt"
       limit = String.duplicate("b", 1024)
       bytes = ZipHelper.build([%{name: long, content: "long"}, %{name: limit, content: "limit"}])
       disk = zip_disk(archives, bytes)
@@ -492,7 +492,43 @@ defmodule Fil.Adapter.ZipTest do
       assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
       assert Enum.map(listed, & &1.path) == [limit]
       assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, long)
-      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "a")
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, String.duplicate("a", 30))
+    end
+
+    test "with more than 64 levels are left out", %{archives: archives} do
+      limit = String.duplicate("a/", 63) <> "f.txt"
+      deep = String.duplicate("b/", 64) <> "f.txt"
+      deep_directory = String.duplicate("c/", 65)
+
+      bytes =
+        ZipHelper.build([
+          %{name: limit, content: "limit"},
+          %{name: deep, content: "deep"},
+          %{name: deep_directory, content: ""}
+        ])
+
+      disk = zip_disk(archives, bytes)
+
+      assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
+      assert Enum.map(listed, & &1.path) == [limit]
+      assert {:ok, [top]} = Fil.ls(disk, ".")
+      assert top.path == "a"
+      assert {:ok, [_limit]} = Fil.wildcard(disk, "**/f.txt")
+      assert Fil.read(disk, limit) == {:ok, "limit"}
+      assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, deep)
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "b")
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "c")
+    end
+
+    test "many deep entries don't keep a recursive listing busy", %{archives: archives} do
+      deep = String.duplicate("a/", 505) <> "f.txt"
+      entries = for i <- 1..250, do: %{name: "d#{i}/" <> deep, content: ""}
+      disk = zip_disk(archives, ZipHelper.build(entries))
+
+      {microseconds, listed} = :timer.tc(fn -> Fil.ls(disk, ".", recursive: true) end)
+
+      assert listed == {:ok, []}
+      assert microseconds < 1_000_000
     end
 
     test "that aren't UTF-8 are read as Latin-1, with the UTF-8 flag or without", %{archives: archives} do

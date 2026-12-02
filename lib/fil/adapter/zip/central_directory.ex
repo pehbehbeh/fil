@@ -27,6 +27,7 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
   @zip64_extra 0x0001
   @timestamp_extra 0x5455
   @max_name 1024
+  @max_levels 64
 
   @doc """
   The entries of the archive that are part of the disk, in the archive's order and the first of each name. An entry
@@ -229,15 +230,25 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
     Map.new(pairs)
   end
 
-  # A name can be 64 KiB, and a deep one costs every recursive listing work for each of its parents.
+  # A name can be 64 KiB, and a deep one costs every recursive listing work for each of its parents, so the work per
+  # entry grows with the square of its depth.
   defp disk_path(name) do
     decoded = decode_name(name)
     {path, type} = split_slash(decoded)
 
-    case byte_size(decoded) <= @max_name && Fil.Support.Path.normalize(path) do
+    case byte_size(decoded) <= @max_name && levels(path) <= @max_levels && Fil.Support.Path.normalize(path) do
       {:ok, ^path} when path != "." -> {:ok, path, type}
       _other -> :error
     end
+  end
+
+  defp levels(path) do
+    slashes =
+      path
+      |> :binary.matches("/")
+      |> length()
+
+    slashes + 1
   end
 
   # Names are UTF-8 when the flag says so. Without it the format says CP437, but most tools write UTF-8 anyway, so a
