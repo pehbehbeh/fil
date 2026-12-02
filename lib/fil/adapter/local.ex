@@ -167,6 +167,7 @@ defmodule Fil.Adapter.Local do
   | a source that a write replaced during a move with `if_exists: :error` | `Fil.ConflictError` | `:source_changed` |
   | a full disk, a used-up quota | `Fil.StorageFullError` | `:enospc`, `:edquot` |
   | too many open files | `Fil.UnavailableError` | `:emfile`, `:enfile` |
+  | a ranged read or a stream of a file that can't seek (`/proc`) | `Fil.UnknownError` | `:einval` |
   | any other POSIX error | `Fil.UnknownError` | the atom |
   """
 
