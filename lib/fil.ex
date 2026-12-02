@@ -964,6 +964,11 @@ defmodule Fil do
   destination, the source stays where it was, and the error is the delete's, with `op: :rename` and the source's path
   and disk.
 
+  The delete across disks doesn't check that the source is still the version it copied, because `rm/2` has no
+  conditional delete. A write to the source during the move is lost: the move returns `{:ok, ref}`, the destination
+  holds the old content, and the new one is deleted. An app with other writers to the source can copy with `cp/3`
+  instead, and delete the source itself once it knows the source is unchanged.
+
   A move onto its own path leaves the file where it is, as described in `cp/2`.
 
       iex> disk = Fil.disk(adapter: Fil.Adapter.Memory)
