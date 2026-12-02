@@ -119,8 +119,10 @@ defmodule Fil.Adapter.Local do
 
   ### `Fil.rm_rf/3`
 
-    * Uses `File.rm_rf/1` and counts the files it removed. The root is emptied name by name, listed with
-      `:file.list_dir_all/1`.
+    * Walks the tree depth-first and removes it with `File.rm/1` and `File.rmdir/1`, listing directories with
+      `:file.list_dir_all/1`. It counts the files it removed.
+    * Stops at the first directory it can't list or entry it can't remove, and returns that error, such as a
+      `Fil.AccessDeniedError`. What it removed before stays removed.
     * Removes a symlink, not what it points to. The link counts as a file when it points to one.
     * `Fil.rm_rf(disk, ".")` removes what the root holds and keeps the root, also when the root is a symlink.
     * Removes files whose name starts with `.fil-` or isn't valid UTF-8 too, but doesn't count them.
@@ -703,12 +705,48 @@ defmodule Fil.Adapter.Local do
 
   defp rm_full(full) do
     count = count_files(full)
+    with :ok <- remove_tree(full), do: {:ok, count}
+  end
 
-    case File.rm_rf(full) do
-      {:ok, _removed} -> {:ok, count}
-      {:error, reason, _path} -> {:error, reason}
+  # `File.rm_rf/1` skips what it can't list or remove, then fails on the directory that's left with `:eexist`. This
+  # walk stops at the first error instead, so the error says what went wrong.
+  defp remove_tree(full) do
+    case File.lstat(full) do
+      {:ok, %File.Stat{type: :directory}} ->
+        full
+        |> remove_dir()
+        |> gone()
+
+      {:ok, _stat} ->
+        full
+        |> File.rm()
+        |> gone()
+
+      {:error, reason} ->
+        gone({:error, reason})
     end
   end
+
+  defp remove_dir(full) do
+    with {:ok, names} <- :file.list_dir_all(full),
+         :ok <- remove_children(full, names),
+         do: File.rmdir(full)
+  end
+
+  defp remove_children(dir, names) do
+    Enum.reduce_while(names, :ok, fn name, :ok ->
+      child = Path.join(dir, to_string(name))
+
+      case remove_tree(child) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  # Something else removed it meanwhile.
+  defp gone({:error, :enoent}), do: :ok
+  defp gone(result), do: result
 
   ## ------------------------------------------------------------------
   ## Errors

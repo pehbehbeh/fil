@@ -3,6 +3,8 @@ defmodule Fil.Adapter.LocalTest do
 
   use Fil.AdapterCase, async: true
 
+  @as_root System.cmd("id", ["-u"], env: []) == {"0\n", 0}
+
   def fil_disk(%{tmp_dir: tmp_dir}) do
     [adapter: Local, root: Path.join(tmp_dir, "primary")]
     |> Fil.disk()
@@ -618,6 +620,29 @@ defmodule Fil.Adapter.LocalTest do
       assert {:ok, %Fil.Ref{path: "d.txt"}} = Fil.rename(disk, "c.txt", "d.txt")
       refute Fil.exists?(disk, "c.txt")
       assert Fil.read(disk, "d.txt") == {:ok, "content"}
+    end
+  end
+
+  describe "rm_rf/1" do
+    @tag skip: @as_root && "permissions don't apply to root"
+    test "of a directory it can't read is :eacces", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "dir/secret/a.txt", "a")
+      secret = Path.join(tmp_dir, "primary/dir/secret")
+      File.chmod!(secret, 0o000)
+      on_exit(fn -> File.chmod(secret, 0o755) end)
+
+      assert {:error, %Fil.AccessDeniedError{reason: :eacces, op: :rm_rf, path: "dir"}} = Fil.rm_rf(disk, "dir")
+    end
+
+    @tag skip: @as_root && "permissions don't apply to root"
+    test "of a directory it can't empty is denied access", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "dir/locked/a.txt", "a")
+      locked = Path.join(tmp_dir, "primary/dir/locked")
+      File.chmod!(locked, 0o555)
+      on_exit(fn -> File.chmod(locked, 0o755) end)
+
+      assert {:error, %Fil.AccessDeniedError{op: :rm_rf, path: "dir"}} = Fil.rm_rf(disk, "dir")
+      assert Fil.read(disk, "dir/locked/a.txt") == {:ok, "a"}
     end
   end
 
