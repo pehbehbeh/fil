@@ -632,8 +632,9 @@ defmodule Fil do
   Lists a directory. The whole listing is loaded into memory.
 
   One level deep by default; pass `recursive: true` to walk the whole subtree. Paths are relative to the disk root, and
-  a missing directory returns an empty list. Names that `Fil` refuses as paths, such as one with a newline that
-  another program stored, are left out.
+  a missing directory returns an empty list. Names that another program stored and that `Fil` refuses as paths, such as
+  one with a newline, are left out, and so are names that aren't normalized paths, such as `dir//x` or `/lead` on an
+  object store, because a ref to one would name another file.
 
   A one-level listing includes directories. A recursive listing returns files only, unless you ask for its directories
   with `type: :directory`: at least every directory that holds a file, because object stores have directories only
