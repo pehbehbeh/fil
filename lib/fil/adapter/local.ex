@@ -121,8 +121,8 @@ defmodule Fil.Adapter.Local do
 
     * Uses `File.rm/1` and `File.rmdir/1`, depth-first, and lists directories with `:file.list_dir_all/1`. Counts the
       files it removed.
-    * Stops at the first directory it can't list or entry it can't remove, and returns that error, such as a
-      `Fil.AccessDeniedError`. What it removed before stays removed.
+    * Like `File.rm_rf/1`, goes on past a directory it can't list or an entry it can't remove, and removes what it can.
+      It then returns the first error it met, such as a `Fil.AccessDeniedError`.
     * Removes a symlink, not what it points to. The link counts as a file when it points to one.
     * `Fil.rm_rf(disk, ".")` removes what the root holds and keeps the root, also when the root is a symlink.
     * Removes files whose name starts with `.fil-` or isn't valid UTF-8 too, but doesn't count them.
@@ -709,7 +709,7 @@ defmodule Fil.Adapter.Local do
   end
 
   # `File.rm_rf/1` skips what it can't list or remove, then fails on the directory that's left with `:eexist`. This
-  # walk stops at the first error instead, so the error says what went wrong.
+  # walk removes as much as `File.rm_rf/1` does, but returns the first error it met, which says what went wrong.
   defp remove_tree(full) do
     case File.lstat(full) do
       {:ok, %File.Stat{type: :directory}} ->
@@ -727,6 +727,7 @@ defmodule Fil.Adapter.Local do
     end
   end
 
+  # A child that's left keeps the directory from being removed, so its error is the one returned.
   defp remove_dir(full) do
     with {:ok, names} <- :file.list_dir_all(full),
          :ok <- remove_children(full, names),
@@ -734,13 +735,10 @@ defmodule Fil.Adapter.Local do
   end
 
   defp remove_children(dir, names) do
-    Enum.reduce_while(names, :ok, fn name, :ok ->
+    Enum.reduce(names, :ok, fn name, first ->
       child = Path.join(dir, to_string(name))
-
-      case remove_tree(child) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
+      result = remove_tree(child)
+      if first == :ok, do: result, else: first
     end)
   end
 

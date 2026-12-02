@@ -637,12 +637,14 @@ defmodule Fil.Adapter.LocalTest do
     @tag skip: @as_root && "permissions don't apply to root"
     test "of a directory it can't empty is denied access", %{disk: disk, tmp_dir: tmp_dir} do
       assert {:ok, _} = Fil.write(disk, "dir/locked/a.txt", "a")
+      assert {:ok, _} = Fil.write(disk, "dir/b.txt", "b")
       locked = Path.join(tmp_dir, "primary/dir/locked")
       File.chmod!(locked, 0o555)
       on_exit(fn -> File.chmod(locked, 0o755) end)
 
       assert {:error, %Fil.AccessDeniedError{op: :rm_rf, path: "dir"}} = Fil.rm_rf(disk, "dir")
       assert Fil.read(disk, "dir/locked/a.txt") == {:ok, "a"}
+      refute Fil.exists?(disk, "dir/b.txt")
     end
   end
 
