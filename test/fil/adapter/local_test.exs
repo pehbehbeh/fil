@@ -488,6 +488,15 @@ defmodule Fil.Adapter.LocalTest do
       assert {:ok, %Fil.Stat{checksum: {:crc32, ^checksum}}} = Fil.stat(disk, "big.bin", checksum: :crc32)
     end
 
+    # `/proc/self/mem` opens, but reading it at offset 0 fails with `:eio`.
+    @tag skip: if(File.exists?("/proc/self/mem"), do: false, else: "needs Linux's /proc")
+    test "returns a read error while computing a checksum" do
+      disk = Fil.disk(adapter: Local, root: "/proc/self")
+
+      assert {:error, %Fil.UnknownError{reason: :eio, op: :stat, path: "mem"}} =
+               Fil.stat(disk, "mem", checksum: :sha256)
+    end
+
     test "treats a file that is neither regular nor a directory as missing", %{disk: disk, tmp_dir: tmp_dir} do
       root = Path.join(tmp_dir, "primary")
       File.mkdir_p!(root)
