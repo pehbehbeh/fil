@@ -198,10 +198,12 @@ defmodule Fil.Support.ObjectStore do
     String.ends_with?(prefix, "/") and name in [prefix, String.trim_trailing(prefix, "/")]
   end
 
+  # Only the one `/` of a prefix goes, so the prefix `dir//` stays `dir/`, which `Fil.Op` leaves out, instead of
+  # becoming the directory `dir` itself.
   defp listed_path(state, name) do
     state
     |> relative(name)
-    |> String.trim_trailing("/")
+    |> String.replace_suffix("/", "")
   end
 
   # The entries of a listing with the directories it implies. With the delimiter `"/"`, the storage lists the

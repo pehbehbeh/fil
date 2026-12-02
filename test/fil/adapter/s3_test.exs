@@ -1816,6 +1816,23 @@ defmodule Fil.Adapter.S3Test do
       assert Enum.map(refs, & &1.path) == ["dir/x/y"]
     end
 
+    test "leaves out keys with an empty segment or a leading slash, so no ref names another key" do
+      stub([
+        response(200, keys_page(["lead"], nil, ["/", "dir/"])),
+        response(200, keys_page(["dir/x"], nil, ["dir//"])),
+        response(200, keys_page(["/lead", "dir//x", "dir/x", "lead"], nil))
+      ])
+
+      assert {:ok, refs} = Fil.ls(disk(), ".")
+      assert Enum.map(refs, & &1.path) == ["dir", "lead"]
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, & &1.path) == ["dir/x"]
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "**")
+      assert Enum.map(refs, & &1.path) == ["dir", "dir/x", "lead"]
+    end
+
     test "an unparsable body is unavailable" do
       stub([response(200, "not xml at all")])
 
@@ -2679,9 +2696,11 @@ defmodule Fil.Adapter.S3Test do
     """
   end
 
-  # A listing page of bare keys, with `next` as its continuation token. The fixtures above are fixed pages with stats.
-  defp keys_page(keys, next) do
+  # A listing page of bare keys and prefixes, with `next` as its continuation token. The fixtures above are fixed pages
+  # with stats.
+  defp keys_page(keys, next, prefixes \\ []) do
     contents = Enum.map_join(keys, &"<Contents><Key>#{&1}</Key><Size>1</Size></Contents>")
+    prefixes = Enum.map_join(prefixes, &"<CommonPrefixes><Prefix>#{&1}</Prefix></CommonPrefixes>")
     token = if next, do: "<NextContinuationToken>#{next}</NextContinuationToken>", else: ""
 
     """
@@ -2690,6 +2709,7 @@ defmodule Fil.Adapter.S3Test do
       <IsTruncated>#{next != nil}</IsTruncated>
       #{token}
       #{contents}
+      #{prefixes}
     </ListBucketResult>
     """
   end

@@ -58,7 +58,9 @@ defmodule Fil.Adapter do
   The control characters are `0x00` to `0x1F` and `0x7F`. A newline in a path would break storage that signs
   newline-separated fields, such as Azure's SAS, so `Fil` refuses them on every adapter. An adapter lists names that
   other programs stored with one as they are, and `Fil` leaves them out of `Fil.ls/2` and `Fil.wildcard/2`, because no
-  call could use them.
+  call could use them. The same goes for names that aren't normalized paths, such as the keys `dir//x` or `/lead` on an
+  object store: a ref to one would name another file. An adapter lists a prefix without its last `/` only, so `dir//`
+  stays `dir/` and is left out.
 
   Options that `File` has no equivalent for:
 

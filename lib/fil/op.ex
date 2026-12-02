@@ -718,9 +718,10 @@ defmodule Fil.Op do
   defp to_result(:ok, op, _caller), do: {:ok, %Ref{disk: op.disk, path: op.path}}
 
   # Names that other tools stored, such as one with a newline, can be paths `Fil` refuses. A ref to one would fail on
-  # every use, so the listing leaves it out.
+  # every use, so the listing leaves it out. A name that normalizes to another path (`dir//x`, `/lead`) is left out too,
+  # because a ref to it would act on the other key.
   defp to_result({:ok, listed}, %__MODULE__{name: :ls, disk: disk}, _caller) when is_list(listed) do
-    refs = for {path, stat} <- listed, valid_path?(path), do: %Ref{disk: disk, path: path, stat: stat}
+    refs = for {path, stat} <- listed, normalized_path?(path), do: %Ref{disk: disk, path: path, stat: stat}
     {:ok, refs}
   end
 
@@ -759,7 +760,7 @@ defmodule Fil.Op do
             "got: #{inspect(other)}"
   end
 
-  defp valid_path?(path), do: match?({:ok, _normalized}, Fil.Support.Path.normalize(path))
+  defp normalized_path?(path), do: Fil.Support.Path.normalize(path) == {:ok, path}
 
   defp put_context(error, %__MODULE__{disk: disk, name: name, path: path}) do
     Fil.Support.Error.put_context(error, op: name, path: path, disk: disk)

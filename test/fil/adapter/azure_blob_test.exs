@@ -557,6 +557,23 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :directory}]
     end
 
+    test "leaves out names with an empty segment or a leading slash, so no ref names another blob" do
+      stub([
+        response(200, list_xml(["lead"], ["/", "dir/"])),
+        response(200, list_xml(["dir/x"], ["dir//"])),
+        response(200, list_xml(["/lead", "dir//x", "dir/x", "lead"], []))
+      ])
+
+      assert {:ok, refs} = Fil.ls(disk(), ".")
+      assert Enum.map(refs, & &1.path) == ["dir", "lead"]
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, & &1.path) == ["dir/x"]
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "**")
+      assert Enum.map(refs, & &1.path) == ["dir", "dir/x", "lead"]
+    end
+
     test "an unreadable listing is unavailable" do
       stub([response(200, "<EnumerationResults")])
 
