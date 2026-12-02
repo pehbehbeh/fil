@@ -31,6 +31,10 @@ defmodule Fil.Op do
   # Tags a `Fil` error raised while a write's content is read, on its way to `run_chain/2`.
   @content_error {__MODULE__, :content_error}
 
+  # The private key a write gets once `update_content/2` dropped its `:size`, so a `:size` set afterwards is one a
+  # plugin declared, whatever its value (see `found_size/2`).
+  @size_dropped {__MODULE__, :size_dropped}
+
   # The private key of a ranged read's result as the adapter returned it: the range of the file, not all of it. Holds
   # the function that reads the whole file (see `ranged_read/2`).
   @ranged {__MODULE__, :ranged}
@@ -171,7 +175,9 @@ defmodule Fil.Op do
         if Content.iodata?(content), do: transform_iodata(content, funs), else: transform_stream(content, funs)
       end)
 
-    drop_size(%{op | content: content})
+    %{op | content: content}
+    |> drop_size()
+    |> put_private(@size_dropped, true)
   end
 
   def update_content(%__MODULE__{} = op, funs) do
@@ -606,7 +612,10 @@ defmodule Fil.Op do
   # `Fil.write/4` found the size of the caller's stream (a `Fil.Support.Sized`) and checks the stream against it
   # itself. A plugin that replaced the stream and left that size as it was doesn't know the size of its own stream, so
   # the adapter gets none, instead of a check against a size nobody declared. A scan (`scan_content/4`) keeps the
-  # bytes, and the stream stays a `Fil.Support.Sized`.
+  # bytes, and the stream stays a `Fil.Support.Sized`. After `update_content/2`, which drops the size itself, a `:size`
+  # is a declared one, also when it equals the found size.
+  defp found_size(%__MODULE__{name: :write, private: %{@size_dropped => true}} = op, _caller), do: op
+
   defp found_size(%__MODULE__{name: :write, content: content} = op, %__MODULE__{content: %Sized{size: size}})
        when is_integer(size) and not is_struct(content, Sized) do
     if op.options[:size] == size, do: drop_size(op), else: op

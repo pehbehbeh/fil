@@ -628,6 +628,27 @@ defmodule Fil.Adapter.S3Test do
       assert header(request, "x-amz-content-sha256") == sha256("CONTENT")
     end
 
+    @tag :tmp_dir
+    test "a size a plugin declares after a transform is sent, also when it equals the file's", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "a.txt")
+      File.write!(path, "content")
+      stub([response(200)])
+
+      declaring =
+        Fil.attach(disk(), :upcase, fn op, next, _opts ->
+          op
+          |> Fil.Op.update_content(stream: &Stream.map(&1, fn chunk -> String.upcase(chunk) end))
+          |> Fil.Op.put_option(:size, 7)
+          |> next.()
+        end)
+
+      assert {:ok, _} = Fil.write(declaring, "a.txt", {:file, path})
+
+      request = request!()
+      assert {request.assigns.body, header(request, "content-length")} == {"CONTENT", "7"}
+      assert header(request, "x-amz-content-sha256") == "UNSIGNED-PAYLOAD"
+    end
+
     test "a stream from Fil.stream/3 keeps its size through a plugin that leaves it as it is" do
       :ok = Fil.Adapter.Memory.checkout()
       source = Fil.disk(adapter: Fil.Adapter.Memory)
