@@ -536,6 +536,20 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert Enum.map(listed, & &1.path) == ["a%b.txt", "c%20d.txt", "sub dir"]
     end
 
+    test "lists a name that's a file and a directory once per type" do
+      stub([response(200, list_xml(["dir/x"], ["dir/x/"]))])
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :regular}, {"dir/x", :directory}]
+    end
+
+    test "lists a directory of a hierarchical namespace once" do
+      stub([response(200, list_xml([{"dir/x", [{"hdi_isfolder", "true"}]}], ["dir/x/"]))])
+
+      assert {:ok, refs} = Fil.ls(disk(), "dir")
+      assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :directory}]
+    end
+
     test "an unreadable listing is unavailable" do
       stub([response(200, "<EnumerationResults")])
 

@@ -165,6 +165,9 @@ defmodule Fil.Adapter.AzureBlob do
 
     * Uses List Blobs, with `delimiter=/` unless recursive, and fetches every page.
     * Decodes the names Azure percent-encodes because XML can't hold them (`<Name Encoded="true">`).
+    * A name that's a file and a directory at once (the blobs `x` and `x/y`, written by another tool) is listed twice,
+      once per type. A directory of a hierarchical namespace, which Azure lists as a blob and as a prefix, is listed
+      once.
 
   ### `Fil.cp/4`
 

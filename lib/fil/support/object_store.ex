@@ -205,10 +205,11 @@ defmodule Fil.Support.ObjectStore do
   end
 
   # The entries of a listing with the directories it implies. With the delimiter `"/"`, the storage lists the
-  # directories itself, and an entry listed both as an object and as a prefix (a directory of a hierarchical namespace)
-  # is kept once. Without one, it lists only objects, so a subtree's directories are the parents of the paths. Entries
-  # listed as directories are directory markers.
-  defp subtree(listed, _prefix, "/"), do: Enum.uniq_by(listed, &elem(&1, 0))
+  # directories itself, and an entry listed both as an object and as a prefix with the same type (a directory of a
+  # hierarchical namespace) is kept once. A file `x` next to the prefix `x/` stays twice, once per type. Without a
+  # delimiter, the storage lists only objects, so a subtree's directories are the parents of the paths. Entries listed
+  # as directories are directory markers.
+  defp subtree(listed, _prefix, "/"), do: Enum.uniq_by(listed, fn {path, stat} -> {path, stat.type} end)
 
   defp subtree(listed, prefix, nil) do
     {markers, files} = Enum.split_with(listed, fn {_path, stat} -> stat.type == :directory end)
