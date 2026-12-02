@@ -543,6 +543,13 @@ defmodule Fil.Adapter.AzureBlobTest do
       assert Enum.map(refs, &{&1.path, &1.stat.type}) == [{"dir/x", :regular}, {"dir/x", :directory}]
     end
 
+    test "a wildcard finds the files under a directory named like a file" do
+      stub([response(200, list_xml(["dir/x"], ["dir/x/"])), response(200, list_xml(["dir/x/y"], []))])
+
+      assert {:ok, refs} = Fil.wildcard(disk(), "dir/*/y")
+      assert Enum.map(refs, & &1.path) == ["dir/x/y"]
+    end
+
     test "lists a directory of a hierarchical namespace once" do
       stub([response(200, list_xml([{"dir/x", [{"hdi_isfolder", "true"}]}], ["dir/x/"]))])
 

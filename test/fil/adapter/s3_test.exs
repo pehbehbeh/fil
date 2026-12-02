@@ -2694,7 +2694,6 @@ defmodule Fil.Adapter.S3Test do
     """
   end
 
-  # The object `dir/x` next to the prefix `dir/x/`.
   defp file_and_directory_page do
     """
     <?xml version="1.0" encoding="UTF-8"?>
