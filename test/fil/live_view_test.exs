@@ -471,6 +471,9 @@ defmodule Fil.LiveViewTest.OneDisk do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
+  import Phoenix.LiveViewTest
+
+  @endpoint Fil.LiveViewTest.Endpoint
 
   @base_url "http://localhost/storage"
 
@@ -576,6 +579,36 @@ defmodule Fil.LiveViewTest.OneDisk do
                URI.decode_query(query)
 
       assert_in_delta String.to_integer(expires), System.os_time(:second) + 300, 5
+    end
+
+    test "signs an empty file", %{signing: disk} do
+      entry = %UploadEntry{uuid: "0b2e8b8e", client_name: "a.png", client_size: 0, upload_config: :avatar}
+
+      assert {:ok, meta, _socket} = Fil.LiveView.external(disk).(entry, LiveViewHelper.socket(accept: ~w(.png)))
+
+      assert %{"size" => "0"} =
+               meta.url
+               |> URI.parse()
+               |> Map.fetch!(:query)
+               |> URI.decode_query()
+    end
+
+    test "a negative size from a crafted client is an upload error, and the LiveView stays", %{signing: disk} do
+      external = Fil.LiveView.external(disk)
+      view = LiveViewHelper.mount_upload([accept: ~w(.png), external: external], fn _socket -> :unused end)
+
+      # `file_input/4` checks the size against the content, so the crafted size goes in afterwards.
+      input = file_input(view, "#form", :avatar, [%{name: "a.png", content: "png"}])
+      crafted = %{input | entries: Enum.map(input.entries, &Map.put(&1, "size", -1))}
+
+      assert {{:error, [[ref, %{reason: :error}]]}, log} = with_log(fn -> render_upload(crafted, "a.png") end)
+
+      assert view
+             |> element("#errors-#{ref}")
+             |> render() =~ inspect([{:external_metadata_failure, %{reason: :error}}])
+
+      assert Process.alive?(view.pid)
+      refute log =~ "Fil.LiveView.external/2"
     end
 
     test "takes only a file written after the upload was signed", %{disk: disk} do
