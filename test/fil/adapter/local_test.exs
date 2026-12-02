@@ -621,6 +621,32 @@ defmodule Fil.Adapter.LocalTest do
     end
   end
 
+  describe "rm_rf/1 of the root" do
+    test "removes names that aren't UTF-8 without counting them and keeps the root", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "ok.txt", "ok")
+      root = Path.join(tmp_dir, "primary")
+
+      root
+      |> Path.join(<<"bad", 0xFF, ".txt">>)
+      |> File.write!("bad")
+
+      assert Fil.rm_rf(disk, ".") == {:ok, 1}
+      assert :file.list_dir_all(root) == {:ok, []}
+    end
+
+    test "doesn't count the temporary .fil- files of writes", %{disk: disk, tmp_dir: tmp_dir} do
+      assert {:ok, _} = Fil.write(disk, "a.txt", "a")
+      root = Path.join(tmp_dir, "primary")
+
+      root
+      |> Path.join(".fil-leftover")
+      |> File.write!("tmp")
+
+      assert Fil.rm_rf(disk, ".") == {:ok, 1}
+      assert File.ls!(root) == []
+    end
+  end
+
   describe "rm/1" do
     test "refuses to delete a directory", %{disk: disk} do
       assert {:ok, _} = Fil.write(disk, "dir/file.txt", "content")

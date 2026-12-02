@@ -115,10 +115,11 @@ defmodule Fil.Adapter.Local do
 
   ### `Fil.rm_rf/3`
 
-    * Uses `File.rm_rf/1` and counts the files it removed.
+    * Uses `File.rm_rf/1` and counts the files it removed. The root is emptied name by name, listed with
+      `:file.list_dir_all/1`.
     * Removes a symlink, not what it points to. The link counts as a file when it points to one.
     * `Fil.rm_rf(disk, ".")` removes what the root holds and keeps the root, also when the root is a symlink.
-    * Removes files whose name starts with `.fil-` too, but doesn't count them.
+    * Removes files whose name starts with `.fil-` or isn't valid UTF-8 too, but doesn't count them.
 
   ### `Fil.url/3` and `Fil.signed_url/3`
 
@@ -670,9 +671,12 @@ defmodule Fil.Adapter.Local do
 
   # The root itself stays: one that's a symlink would be removed as a link, and the next write would make an empty
   # directory in its place, apart from the files.
+  #
+  # `:file.list_dir_all/1` lists names that aren't valid UTF-8 too (as binaries, the others as charlists), which
+  # `File.ls/1` skips. Like the names listings leave out, they're removed without being counted.
   defp rm_tree(%__MODULE__{root: root}, ".") do
-    case File.ls(root) do
-      {:ok, names} -> Enum.reduce_while(names, {:ok, 0}, &rm_child(root, &1, &2))
+    case :file.list_dir_all(root) do
+      {:ok, names} -> Enum.reduce_while(names, {:ok, 0}, &rm_child(root, to_string(&1), &2))
       {:error, :enoent} -> {:ok, 0}
       {:error, reason} -> {:error, reason}
     end
@@ -686,10 +690,12 @@ defmodule Fil.Adapter.Local do
     full = Path.join(root, name)
 
     case rm_full(full) do
-      {:ok, removed} -> {:cont, {:ok, count + removed}}
+      {:ok, removed} -> {:cont, {:ok, if(counted?(name), do: count + removed, else: count)}}
       error -> {:halt, error}
     end
   end
+
+  defp counted?(name), do: String.valid?(name) and not String.starts_with?(name, @tmp_prefix)
 
   defp rm_full(full) do
     count = count_files(full)
