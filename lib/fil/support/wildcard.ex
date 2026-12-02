@@ -29,6 +29,8 @@ defmodule Fil.Support.Wildcard do
   # Empty and `.` segments are left out, as `Path.wildcard/2` does, so a leading, trailing or repeated `/` changes
   # nothing.
   def compile!(pattern) do
+    if !String.valid?(pattern), do: invalid!(pattern, "it isn't valid UTF-8")
+
     pattern
     |> String.split("/")
     |> Enum.reject(&(&1 in ["", "."]))
@@ -36,29 +38,37 @@ defmodule Fil.Support.Wildcard do
   end
 
   defp segments!([], pattern) do
-    raise ArgumentError, "invalid pattern #{inspect(pattern)}: it names no path below the disk root"
+    invalid!(pattern, "it names no path below the disk root")
   end
 
   defp segments!(segments, pattern), do: Enum.map(segments, &segment!(&1, pattern))
 
   defp segment!("..", pattern) do
-    raise ArgumentError, ~s(invalid pattern #{inspect(pattern)}: ".." segments aren't allowed)
+    invalid!(pattern, ~s(".." segments aren't allowed))
   end
 
   defp segment!("**", _pattern), do: :globstar
 
   defp segment!(segment, pattern) do
-    case parse(segment, [], false, nil) do
+    with {:ok, source, true} <- parse(segment, [], false, nil),
+         {:ok, regex} <- regex(source) do
+      {:match, regex}
+    else
       {:ok, _source, false} -> {:literal, String.replace(segment, ~r/\\(.)/su, "\\1")}
-      {:ok, source, true} -> {:match, regex(source)}
-      {:error, message} -> raise ArgumentError, "invalid pattern #{inspect(pattern)}: #{message}"
+      {:error, message} -> invalid!(pattern, message)
     end
   end
 
+  defp invalid!(pattern, message), do: raise(ArgumentError, "invalid pattern #{inspect(pattern)}: #{message}")
+
+  # A class with a reversed range (`[z-a]`) gets this far.
   defp regex(source) do
-    ["\\A", source, "\\z"]
-    |> IO.iodata_to_binary()
-    |> Regex.compile!("u")
+    source = IO.iodata_to_binary(["\\A", source, "\\z"])
+
+    case Regex.compile(source, "u") do
+      {:ok, regex} -> {:ok, regex}
+      {:error, {reason, _position}} -> {:error, to_string(reason)}
+    end
   end
 
   # Builds the regex source of a segment, and whether it has a wildcard. `closing` is `?}` inside braces, where `,`

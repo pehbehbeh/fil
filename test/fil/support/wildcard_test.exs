@@ -147,4 +147,21 @@ defmodule Fil.Support.WildcardTest do
       assert_raise ArgumentError, ~r/invalid pattern/, fn -> Fil.wildcard(disk, pattern) end
     end
   end
+
+  test "a reversed range or a pattern that isn't UTF-8 raises an ArgumentError", %{disk: disk} do
+    assert_raise ArgumentError, ~s(invalid pattern "[z-a]*": range out of order in character class), fn ->
+      Fil.wildcard(disk, "[z-a]*")
+    end
+
+    assert_raise ArgumentError, ~s(invalid pattern <<97, 255, 42>>: it isn't valid UTF-8), fn ->
+      Fil.wildcard(disk, <<"a", 0xFF, "*">>)
+    end
+  end
+
+  test "the other invalid patterns keep their messages", %{disk: disk} do
+    assert_raise ArgumentError, ~s(invalid pattern "[": unclosed or empty [), fn -> Fil.wildcard(disk, "[") end
+    assert_raise ArgumentError, ~s(invalid pattern "a[": unclosed or empty [), fn -> Fil.wildcard(disk, "a[") end
+    assert_raise ArgumentError, ~s(invalid pattern "[]": unclosed or empty [), fn -> Fil.wildcard(disk, "[]") end
+    assert_raise ArgumentError, ~s(invalid pattern "{a": unclosed {), fn -> Fil.wildcard(disk, "{a") end
+  end
 end
