@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1](https://github.com/pehbehbeh/fil/compare/v0.5.0...v0.5.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* leave keys with an empty segment or a leading slash out of listings ([#179](https://github.com/pehbehbeh/fil/issues/179)) ([42e0b43](https://github.com/pehbehbeh/fil/commit/42e0b4335bcb00b83f796ff2c54318443ebde4f1))
+* list a name that's a file and a directory once per type on S3 and Azure ([#176](https://github.com/pehbehbeh/fil/issues/176)) ([39f10e2](https://github.com/pehbehbeh/fil/commit/39f10e2868c78d5f331adc252ed1a8bf7957a471))
+* **local:** keep the content on a move onto the file the source links to ([#177](https://github.com/pehbehbeh/fil/issues/177)) ([923b60c](https://github.com/pehbehbeh/fil/commit/923b60c189588f8cd58748d53ed0270b3dad8108))
+* **local:** remove every name in the root on rm_rf and leave .fil- files out of the count ([#178](https://github.com/pehbehbeh/fil/issues/178)) ([0fe4070](https://github.com/pehbehbeh/fil/commit/0fe4070b1f4cabacd96ac8d04e3d6ed80380d2f5))
+* **local:** return a read error while computing a checksum from Fil.stat/3 ([#173](https://github.com/pehbehbeh/fil/issues/173)) ([a45aa03](https://github.com/pehbehbeh/fil/commit/a45aa037f04cce46d48fc29befa68a2943a9b85b))
+* **local:** return an error when streaming or reading a range of a file that can't seek ([#175](https://github.com/pehbehbeh/fil/issues/175)) ([c7e1ffc](https://github.com/pehbehbeh/fil/commit/c7e1ffc51075f99ef10497d465f91132caa0bc0c))
+* **local:** return Fil.AccessDeniedError from rm_rf of a directory it can't read or empty ([#182](https://github.com/pehbehbeh/fil/issues/182)) ([0a202d3](https://github.com/pehbehbeh/fil/commit/0a202d39f31b6fbe1c12ccac2a386065231fca3a))
+* pass a size a plugin declares after update_content/2, also when it equals the found size ([#183](https://github.com/pehbehbeh/fil/issues/183)) ([2b5498e](https://github.com/pehbehbeh/fil/commit/2b5498e29f7adb77a20bbd3f95e0a4919cfd93d6))
+* raise ArgumentError for a reversed range or a pattern that isn't UTF-8 in Fil.wildcard/3 ([#184](https://github.com/pehbehbeh/fil/issues/184)) ([28fee8f](https://github.com/pehbehbeh/fil/commit/28fee8f9f88e9fab08b7ba6213b6ca2890599195))
+* refuse a negative client size in Fil.LiveView.external/2 instead of crashing the LiveView ([#185](https://github.com/pehbehbeh/fil/issues/185)) ([0258de7](https://github.com/pehbehbeh/fil/commit/0258de726eb24a6e16157ff895f98889e6b2e2e0))
+* **zip:** leave out entries with more than 64 path levels ([#181](https://github.com/pehbehbeh/fil/issues/181)) ([96d4d25](https://github.com/pehbehbeh/fil/commit/96d4d25b489d229b106c8d568dfc3bf0e1c8ee50))
+
 ## [0.5.0](https://github.com/pehbehbeh/fil/compare/v0.4.0...v0.5.0) (2026-12-01)
 
 
