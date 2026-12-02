@@ -231,7 +231,7 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
   end
 
   # A name can be 64 KiB, and a deep one costs every recursive listing work for each of its parents, so the work per
-  # entry grows with the square of its depth: 250 names of 500 levels kept one listing busy for a minute.
+  # entry grows with the square of its depth.
   defp disk_path(name) do
     decoded = decode_name(name)
     {path, type} = split_slash(decoded)
@@ -242,7 +242,14 @@ defmodule Fil.Adapter.Zip.CentralDirectory do
     end
   end
 
-  defp levels(path), do: length(:binary.matches(path, "/")) + 1
+  defp levels(path) do
+    slashes =
+      path
+      |> :binary.matches("/")
+      |> length()
+
+    slashes + 1
+  end
 
   # Names are UTF-8 when the flag says so. Without it the format says CP437, but most tools write UTF-8 anyway, so a
   # name that's valid UTF-8 is read as UTF-8, and any other as Latin-1, with the flag or without.

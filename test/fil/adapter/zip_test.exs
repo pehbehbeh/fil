@@ -484,7 +484,7 @@ defmodule Fil.Adapter.ZipTest do
     end
 
     test "longer than 1,024 bytes are left out", %{archives: archives} do
-      long = String.duplicate("a/", 512) <> "f.txt"
+      long = String.duplicate(String.duplicate("a", 30) <> "/", 34) <> "f.txt"
       limit = String.duplicate("b", 1024)
       bytes = ZipHelper.build([%{name: long, content: "long"}, %{name: limit, content: "limit"}])
       disk = zip_disk(archives, bytes)
@@ -492,13 +492,21 @@ defmodule Fil.Adapter.ZipTest do
       assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
       assert Enum.map(listed, & &1.path) == [limit]
       assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, long)
-      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "a")
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, String.duplicate("a", 30))
     end
 
     test "with more than 64 levels are left out", %{archives: archives} do
       limit = String.duplicate("a/", 63) <> "f.txt"
       deep = String.duplicate("b/", 64) <> "f.txt"
-      bytes = ZipHelper.build([%{name: limit, content: "limit"}, %{name: deep, content: "deep"}])
+      deep_directory = String.duplicate("c/", 65)
+
+      bytes =
+        ZipHelper.build([
+          %{name: limit, content: "limit"},
+          %{name: deep, content: "deep"},
+          %{name: deep_directory, content: ""}
+        ])
+
       disk = zip_disk(archives, bytes)
 
       assert {:ok, listed} = Fil.ls(disk, ".", recursive: true)
@@ -509,6 +517,7 @@ defmodule Fil.Adapter.ZipTest do
       assert Fil.read(disk, limit) == {:ok, "limit"}
       assert {:error, %Fil.NotFoundError{}} = Fil.read(disk, deep)
       assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "b")
+      assert {:error, %Fil.NotFoundError{}} = Fil.stat(disk, "c")
     end
 
     test "many deep entries don't keep a recursive listing busy", %{archives: archives} do
