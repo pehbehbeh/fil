@@ -108,6 +108,7 @@ defmodule Fil.Telemetry do
         sum("fil.op.stop.bytes", tags: [:op, :adapter]),
         counter("fil.op.errors",
           event_name: [:fil, :op, :stop],
+          measurement: :duration,
           keep: &(&1.error != nil),
           tags: [:op, :adapter, :error],
           tag_values: &%{&1 | error: inspect(&1.error.__struct__)}
@@ -116,6 +117,10 @@ defmodule Fil.Telemetry do
         summary("fil.stream.stop.duration", unit: {:native, :millisecond}, tags: [:adapter, :halted]),
         sum("fil.stream.stop.bytes", tags: [:adapter])
       ]
+
+  A counter takes its measurement from the last part of its name unless `:measurement` says otherwise, and counts only
+  events that have it. `[:fil, :op, :stop]` has no `:errors` measurement, so the errors counter names `:duration`.
+  Without it, reporters such as Phoenix LiveDashboard skip every error.
 
   Disks have no names. To tell two disks with the same adapter apart, map each disk to a name of your own in
   `:tag_values`:
