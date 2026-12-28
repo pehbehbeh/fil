@@ -233,7 +233,7 @@ defmodule Fil.Kino.DiskCellTest do
       {kino, _source} = start_smart_cell!(DiskCell, %{"variable" => "files", "adapter" => "memory"})
 
       assert %{fields: %{"variable" => "files", "adapter" => "memory", "root" => "", "path_style" => false}} =
-               connect(kino)
+               connect(kino, nil, 1000)
     end
 
     test "updates the source when a field changes" do

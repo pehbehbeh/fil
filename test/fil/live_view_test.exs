@@ -594,7 +594,7 @@ defmodule Fil.LiveViewTest.OneDisk do
     end
 
     test "a negative size from a crafted client is an upload error, and the LiveView stays", %{signing: disk} do
-      external = Fil.LiveView.external(disk)
+      external = Fil.LiveView.external(disk, path: fn _entry -> "negative-size.png" end)
       view = LiveViewHelper.mount_upload([accept: ~w(.png), external: external], fn _socket -> :unused end)
 
       # `file_input/4` checks the size against the content, so the crafted size goes in afterwards.
@@ -608,7 +608,8 @@ defmodule Fil.LiveViewTest.OneDisk do
              |> render() =~ inspect([{:external_metadata_failure, %{reason: :error}}])
 
       assert Process.alive?(view.pid)
-      refute log =~ "Fil.LiveView.external/2"
+      # The log of an async test has the other tests' messages too, so this looks for the path only this test uses.
+      refute log =~ "negative-size.png"
     end
 
     test "takes only a file written after the upload was signed", %{disk: disk} do
@@ -672,8 +673,8 @@ defmodule Fil.LiveViewTest.OneDisk do
                with_log(fn -> signed.(entry, LiveViewHelper.socket(accept: ~w(.png))) end)
 
       assert meta == %{reason: :extension}
-      # The log of an async test has the other tests' messages too, so only this one's are checked.
-      refute log =~ "Fil.LiveView.external/2"
+      # The log of an async test has the other tests' messages too, so this looks for the entry's path.
+      refute log =~ "0b2e8b8e.html"
 
       unsigned = Fil.LiveView.external(disk)
       png = %{entry | client_name: "a.png"}
@@ -698,7 +699,7 @@ defmodule Fil.LiveViewTest.OneDisk do
                with_log(fn -> Fil.LiveView.external(validated).(entry, LiveViewHelper.socket()) end)
 
       assert meta == %{reason: :too_large, max_size: 2}
-      refute log =~ "Fil.LiveView.external/2"
+      refute log =~ "0b2e8b8e.png"
 
       assert Fil.LiveView.upload_error({:external_metadata_failure, meta}) ==
                {"The file is larger than %{max}", max: "2 B", max_file_size: 2}
